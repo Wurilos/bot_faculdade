@@ -31,3 +31,11 @@ resumo_preliminar.md
 
 # Persistent local database and private runtime data
 webdata/
+
+# Local academic data and authenticated browser profiles
+dados/
+perfil_chromium/
+**/perfil_chromium/
+*.sqlite
+*.sqlite3
+*.db
