@@ -53,6 +53,14 @@ class WebIntegration(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(len(catalog["Engenharia de Software"]),9)
         self.assertEqual(sum(len(s["lessons"]) for s in catalog["Engenharia de Software"]),36)
+        progress={"course":"Engenharia de Software","subject":"CICLO DE VIDA DE SOFTWARE","lesson":1,"done":True}
+        status,done=self.request("/api/progress",progress)
+        self.assertEqual(status,200)
+        self.assertTrue(done["done"])
+        status,entries=self.request("/api/progress")
+        self.assertTrue(any(x["lesson"]==1 and x["done"]==1 for x in entries))
+        bad=dict(progress,lesson=999)
+        self.assertEqual(self.request("/api/progress",bad)[0],400)
         payload={"course":"Engenharia de Software","title":"Modelos de desenvolvimento",
                  "content":"A prototipação permite validar uma representação inicial do sistema com os usuários. O modelo em cascata organiza o desenvolvimento em etapas sequenciais. O modelo espiral incorpora análise de riscos a cada iteração."}
         status,material=self.request("/api/materials",payload)
