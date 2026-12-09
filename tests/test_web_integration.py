@@ -49,6 +49,10 @@ class WebIntegration(unittest.TestCase):
         status,data=self.request("/api/state")
         self.assertEqual(status,200)
         self.assertEqual(len(data["courses"]),4)
+        status,catalog=self.request("/api/syllabus")
+        self.assertEqual(status,200)
+        self.assertEqual(len(catalog["Engenharia de Software"]),9)
+        self.assertEqual(sum(len(s["lessons"]) for s in catalog["Engenharia de Software"]),36)
         payload={"course":"Engenharia de Software","title":"Modelos de desenvolvimento",
                  "content":"A prototipação permite validar uma representação inicial do sistema com os usuários. O modelo em cascata organiza o desenvolvimento em etapas sequenciais. O modelo espiral incorpora análise de riscos a cada iteração."}
         status,material=self.request("/api/materials",payload)
