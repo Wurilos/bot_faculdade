@@ -68,3 +68,23 @@ O login no portal ocorre no navegador Windows. **Não** envie seu perfil do Chro
 - A coleta autônoma do portal a partir da VPS **não está habilitada**; falta homologação com sessão autenticada. Não existe envio de provas.
 - `/healthz` é público somente na interface local (loopback da VPS); demais endpoints exigem credenciais.
 - Os dados de estudo permanecem no SQLite local `webdata/nexo.db` e não são enviados a serviços de IA.
+
+## Biblioteca de estudos — atualização de 09/12/2026
+
+Nova página **Biblioteca de estudos** com navegação:
+**Pós-graduação → disciplina → material/aula → tópicos e resumo salvo**.
+
+- Cards de todas as quatro pós-graduações e das disciplinas conhecidas.
+- A grade cadastrada de Engenharia de Software contém nove disciplinas; as demais aguardam descoberta sem inventar conteúdos.
+- Cada card mostra quantos materiais e resumos realmente existem no SQLite.
+- A tela de disciplina apresenta os tópicos da grade e os materiais capturados.
+- O leitor exibe trechos/tópicos extraídos do texto original, o resumo extrativo salvo e o conteúdo original para conferência.
+- Materiais antigos sem disciplina associada permanecem em **Não classificados**. Podem ser classificados manualmente pelo painel.
+- Novos materiais podem receber disciplina e título de aula no cadastro/importação.
+- A relação entre material e resumo permanece no banco; **o resumo não é perdido ao fechar a tela**.
+- Não são inventados conteúdos, resumos ou status de aulas que ainda não tenham sido estudadas/coletadas.
+- API interna protegida: `GET /api/library` e `POST /api/material-meta`.
+- Migração de banco compatível: acrescenta `subject` e `lesson_title` em `materials` sem apagar registros existentes.
+- Teste com Chromium: `tests/test_library_browser.py`; suíte completa: 28 testes aprovados.
+
+A biblioteca web não comprova, por si, que a coleta autenticada da Estude Sem Fronteiras está homologada.
