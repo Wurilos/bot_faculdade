@@ -91,5 +91,13 @@ class WebIntegration(unittest.TestCase):
         self.assertEqual(self.request("/api/import",dict(import_payload,course="Curso falso"))[0],400)
         status,final=self.request("/api/state")
         self.assertEqual(len(final["materials"]),3)
+        status,batch=self.request("/api/summarize-batch",{"course":"Engenharia de Software"})
+        self.assertEqual(status,200)
+        self.assertEqual(batch["generated"],2)
+        status,repeated=self.request("/api/summarize-batch",{"course":"Engenharia de Software"})
+        self.assertEqual(repeated["generated"],0)
+        status,final=self.request("/api/state")
+        self.assertEqual(len(final["summaries"]),3)
+
 
 if __name__=="__main__":unittest.main()
