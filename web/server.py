@@ -51,6 +51,7 @@ class Web(BaseHTTPRequestHandler):
   if path=="/healthz":return self.js(200,{"status":"ok"})
   if not self.guard():return
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
+  if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Resumos locais disponíveis; coleta do portal desativada"})
   if path.startswith("/api/material/"):
    try: mid=int(path.rsplit("/",1)[1])
