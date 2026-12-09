@@ -33,3 +33,22 @@ Escopo: NEXO Acadêmico, portal acadêmico, conectividade da VPS e automação d
 - Este documento comprova **homologação parcial**; não comprova coleta real de aulas protegidas por login.
 - O host da página de login mudou por redirecionamento público, mas esse fato não garante estabilidade futura da plataforma.
 - Não armazenar credenciais, histórico de sessão, capturas privadas ou materiais pessoais no GitHub.
+
+## Evidências novas fornecidas pelo usuário — fluxo pós-login
+
+Os prints documentam esta sequência de navegação:
+
+1. Autenticação inicial; em determinados acessos, o portal exige código entregue via WhatsApp. A confirmação deve ser feita manualmente pelo aluno.
+2. `/log_in/indicacao.php`: indicação de amigos, com botão `Ir para meus cursos` e formulário de terceiros que não deve ser enviado pelo robô.
+3. `/log_in/my_courses.php`: janela de avaliação institucional (`Agora não`), aviso de bolsa e modal `NOVIDADE!`. São avisos opcionais, não avaliações acadêmicas.
+4. Lista **Meus cursos**, contendo as quatro pós-graduações, com ação **Iniciar aulas**.
+5. `/log_in/oferece_certificado_parcial.php`: anúncio de certificados extras, com `Ir para minhas aulas`.
+6. `/log_in/start_lessons_pos.php`: lista de disciplinas de Engenharia de Software, com **Aulas** (verde) e **Avaliação** (azul), que deve permanecer fora da automação.
+
+O motor do Windows agora distingue essas páginas apesar de estarem sob `/log_in/`, onde antes rejeitava incorretamente a coleta. Fechamento de modais está limitado a diálogos opcionais reconhecidos e seus botões `Agora não`, `Fechar` ou X do cabeçalho, nunca `Enviar avaliação`.
+
+**Importante:** o screenshot inclui também `GERENCIAMENTO DE PROJETOS` e `GERÊNCIA DE CONFIGURAÇÃO` (esta última aparenta estar desabilitada). A grade local de 9 disciplinas ainda não foi reconciliada com a lista efetiva do portal; essa reconciliação exige navegação autenticada e não deve criar aulas desconhecidas.
+
+### Verificação pós-ajuste
+- Suíte completa de 27 testes automatizados, incluindo Playwright com Chromium: **27/27 aprovados**.
+- **Não** comprova teste autenticado do site real; os novos testes validam rotas observadas e um modal representativo em HTML simulado.
