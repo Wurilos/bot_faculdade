@@ -17,15 +17,16 @@ with connect() as db:
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS summaries(id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL, job_id INTEGER NOT NULL, text TEXT NOT NULL, created TEXT)")
 def summarize(source):
- """Extrativo e local, sem enviar conteúdo para IA externa."""
- blocks=[x.strip() for x in re.split(r'(?<=[.!?])\\s+|\\n+',source) if len(x.strip())>=35]
+ """Resumo extrativo local, sem inferências ou chamadas externas."""
+ blocks=[x.strip() for x in re.split(r'(?<=[.!?])\s+|\n+',source) if len(x.strip())>=35]
  result=[];seen=set()
  for block in blocks:
-  norm=re.sub(r'\\s+',' ',block).lower()
+  norm=re.sub(r'\s+',' ',block).lower()
   if norm in seen:continue
   seen.add(norm);result.append(block[:600])
   if len(result)==12:break
- return "# Resumo extrativo preliminar\\n\\n"+"\\n\\n".join("- "+item for item in result)+"\\n\\n> Confira os trechos no material original. Não houve análise de IA.\\n"
+ return "# Resumo extrativo preliminar\n\n"+"\n\n".join("- "+item for item in result)+"\n\n> Confira os trechos no material original. Não houve análise de IA.\n"
+
 def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
 class Web(BaseHTTPRequestHandler):
@@ -52,6 +53,8 @@ class Web(BaseHTTPRequestHandler):
   if not self.guard():return
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
+  if path=="/api/syllabus":
+   return self.js(200,json.loads((Path(__file__).parent/"syllabus.json").read_text(encoding="utf-8")))
   if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Resumos locais disponíveis; coleta do portal desativada"})
   if path.startswith("/api/material/"):
    try: mid=int(path.rsplit("/",1)[1])
