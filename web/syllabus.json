@@ -1,0 +1,85 @@
+{
+  "Engenharia de Software": [
+    {
+      "name": "CICLO DE VIDA DE SOFTWARE",
+      "lessons": [
+        "Conceitos da engenharia de software",
+        "Conhecer as fases de ciclo de vida de software",
+        "Conhecer os modelos tradicionais",
+        "Conhecer Modelo Incremental"
+      ]
+    },
+    {
+      "name": "ENGENHARIA DE REQUISITOS I",
+      "lessons": [
+        "Conhecer requisitos",
+        "Mapear processos de negócio",
+        "Identificar e documentar regras de negócio",
+        "Análise de Requisitos"
+      ]
+    },
+    {
+      "name": "ENGENHARIA DE REQUISITOS II",
+      "lessons": [
+        "Identificar requisitos funcionais",
+        "Identificar requisitos não funcionais",
+        "Analisar e preparar lista de requisitos",
+        "Gerenciamento de Requisitos"
+      ]
+    },
+    {
+      "name": "PROJETO DE SOFTWARE I",
+      "lessons": [
+        "Entender a fase de projeto (modelagem) de um sistema",
+        "Modelo de Análise de Software (Análise Estruturada)",
+        "Modelo de Análise de Software (Orientada a Objetos)",
+        "Projetar a solução"
+      ]
+    },
+    {
+      "name": "PROJETO DE SOFTWARE II",
+      "lessons": [
+        "Documentar a Visão do Projeto",
+        "Elaborar o diagrama de caso de uso",
+        "Elaborar o diagrama de sequência",
+        "Elaborar o diagrama de classes"
+      ]
+    },
+    {
+      "name": "TESTE DE SOFTWARE I",
+      "lessons": [
+        "Introdução aos testes de software",
+        "Tipos de teste",
+        "Verificação, validação e testes de Software",
+        "Ferramentas de teste"
+      ]
+    },
+    {
+      "name": "TESTE DE SOFTWARE II",
+      "lessons": [
+        "Planejamento de testes",
+        "Abordagens de teste",
+        "Níveis de teste",
+        "Testes unitários"
+      ]
+    },
+    {
+      "name": "QUALIDADE DE SOFTWARE I",
+      "lessons": [
+        "Qualidade de Software",
+        "Melhorias de processos de Software",
+        "Garantias da Qualidade de Software",
+        "Qualidade do Processo de Software. Qualidade do Produto de Software. Processo de Garantia da Qualidade e Processos Relacionados"
+      ]
+    },
+    {
+      "name": "QUALIDADE DE SOFTWARE II",
+      "lessons": [
+        "Normas de Qualidade de Software",
+        "Modelos de qualidade de software",
+        "CMM e CMMI",
+        "Maturidade (TSP, CMMI, Normas Internacionais e MPS.BR)"
+      ]
+    }
+  ]
+}
