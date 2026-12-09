@@ -1,4 +1,4 @@
-import base64, hmac, json, os, sqlite3, re
+import base64, hmac, json, os, sqlite3, re, hashlib
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime,timezone
@@ -18,6 +18,7 @@ with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS summaries(id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL, job_id INTEGER NOT NULL, text TEXT NOT NULL, created TEXT)")
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS lesson_progress(course TEXT NOT NULL, subject TEXT NOT NULL, lesson INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, changed TEXT NOT NULL, PRIMARY KEY(course,subject,lesson))")
+ db.execute("CREATE TABLE IF NOT EXISTS imports(fingerprint TEXT PRIMARY KEY, material_id INTEGER NOT NULL, imported_at TEXT NOT NULL)")
 def syllabus():
  return json.loads((Path(__file__).parent/"syllabus.json").read_text(encoding="utf-8"))
 def summarize(source):
@@ -76,16 +77,39 @@ class Web(BaseHTTPRequestHandler):
  def do_POST(self):
   if not self.guard():return
   path=urlparse(self.path).path
-  if path not in ("/api/jobs","/api/materials","/api/progress"):return self.js(404,{"error":"Não encontrado"})
+  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
   if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
   try:
    n=int(self.headers.get("Content-Length","0"))
-   limit=150000 if path=="/api/materials" else 4096
+   limit=1100000 if path=="/api/import" else 150000 if path=="/api/materials" else 4096
    if not 1<=n<=limit:return self.js(413,{"error":"Tamanho inválido"})
    o=json.loads(self.rfile.read(n))
    if not isinstance(o,dict):return self.js(400,{"error":"JSON inválido"})
    course=o.get("course")
+   if path=="/api/import":
+    if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
+    records=o.get("records")
+    if not isinstance(records,list) or not 1<=len(records)<=36:
+     return self.js(400,{"error":"Informe entre 1 e 36 seções"})
+    prepared=[]
+    for record in records:
+     if not isinstance(record,dict):return self.js(400,{"error":"Registro inválido"})
+     section=record.get("secao",record.get("section",""))
+     body=record.get("texto",record.get("text",""))
+     if not isinstance(section,str) or not 1<=len(section.strip())<=180 or not isinstance(body,str) or not 60<=len(body.strip())<=100000:
+      return self.js(400,{"error":"Seção sem conteúdo suficiente ou tamanho excessivo"})
+     digest=hashlib.sha256((course+"\\0"+section.strip()+"\\0"+body.strip()).encode("utf-8")).hexdigest()
+     prepared.append((section.strip(),body.strip(),digest))
+    imported=[];skipped=0
+    with connect() as db:
+     for section,body,digest in prepared:
+      existing=db.execute("SELECT material_id FROM imports WHERE fingerprint=?",(digest,)).fetchone()
+      if existing:skipped+=1;continue
+      mid=db.execute("INSERT INTO materials(course,title,content,created) VALUES(?,?,?,?)",(course,section,body,datetime.now(timezone.utc).isoformat())).lastrowid
+      db.execute("INSERT INTO imports(fingerprint,material_id,imported_at) VALUES(?,?,?)",(digest,mid,datetime.now(timezone.utc).isoformat()))
+      imported.append(mid)
+    return self.js(201,{"imported":len(imported),"skipped":skipped,"material_ids":imported})
    if path=="/api/progress":
     subject=o.get("subject");lesson=o.get("lesson");done=o.get("done")
     data=syllabus().get(course,[])
