@@ -124,6 +124,18 @@ class WebIntegration(unittest.TestCase):
         eng=next(c for c in still if c["course"]=="Engenharia de Software")
         discipline=next(d for d in eng["subjects"] if d["name"]=="CICLO DE VIDA DE SOFTWARE")
         self.assertEqual(len(discipline["materials"]),1)
+        second_payload={"course":"Engenharia de Software",
+            "title":"Conhecer requisitos",
+            "content":"Um requisito descreve uma capacidade que o sistema precisa oferecer e deve ser validado com os participantes e gestores envolvidos no projeto.",
+            "subject":"ENGENHARIA DE REQUISITOS I","lesson_title":"Conhecer requisitos"}
+        status,new_material=self.request("/api/materials",second_payload)
+        self.assertEqual(status,201)
+        status,library=self.request("/api/library")
+        engineering=next(c for c in library if c["course"]=="Engenharia de Software")
+        requirements=next(d for d in engineering["subjects"] if d["name"]=="ENGENHARIA DE REQUISITOS I")
+        self.assertEqual(requirements["materials"][0]["lesson_title"],"Conhecer requisitos")
+        status,invalid=self.request("/api/materials",dict(second_payload,subject="Matéria inexistente"))
+        self.assertEqual(status,400)
 
 
 
