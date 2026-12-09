@@ -34,10 +34,35 @@ async function loadSyllabus(){const [r,p]=await Promise.all([fetch('/api/syllabu
 
 async function refresh(){const r=await fetch('/api/state');if(!r.ok)throw Error('Falha de autenticação');state=await r.json();$('c').textContent=state.courses.length;$('j').textContent=state.jobs.length;$('m').textContent=state.materials.length;
 const courses=state.courses.map((c,i)=>[c,i===0?'9 disciplinas informadas':'Grade pendente']);show('overviewcourses',['Curso','Situação'],courses);show('courseslist',['Curso','Situação'],courses);
-const selected=$('course').value;$('course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('course').append(o)});if(state.courses.includes(selected))$('course').value=selected;const matSelected=$('material-course').value;$('material-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('material-course').append(o)});if(state.courses.includes(matSelected))$('material-course').value=matSelected;const sel=$('material-choice');const old=sel.value;sel.replaceChildren();let none=document.createElement('option');none.value='';none.textContent='Selecione um material';sel.append(none);state.materials.forEach(m=>{let o=document.createElement('option');o.value=m.id;o.textContent=m.title+' · '+m.course;sel.append(o)});sel.value=old;
+const selected=$('course').value;$('course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('course').append(o)});if(state.courses.includes(selected))$('course').value=selected;const matSelected=$('material-course').value;$('material-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('material-course').append(o)});if(state.courses.includes(matSelected))$('material-course').value=matSelected;const importSelected=$('import-course').value;$('import-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('import-course').append(o)});if(state.courses.includes(importSelected))$('import-course').value=importSelected;const sel=$('material-choice');const old=sel.value;sel.replaceChildren();let none=document.createElement('option');none.value='';none.textContent='Selecione um material';sel.append(none);state.materials.forEach(m=>{let o=document.createElement('option');o.value=m.id;o.textContent=m.title+' · '+m.course;sel.append(o)});sel.value=old;
 show('jobslist',['ID','Curso','Disciplina','Tarefa','Estado'],state.jobs.map(j=>[j.id,j.course,j.subject,j.kind,j.status]));show('fileslist',['ID','Curso','Material','Data'],state.materials.map(m=>[m.id,m.course,m.title,m.created]));show('summarieslist',['ID','Material','Data'],(state.summaries||[]).map(x=>[x.id,x.material_id,x.created]));$('worker').textContent='Motor: '+state.worker;}
 document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.view').forEach(x=>x.classList.toggle('hidden',x.id!==b.dataset.page));$('title').textContent=b.textContent;});
 $('form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));if(obj.material_id)obj.material_id=Number(obj.material_id);const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('notice').textContent=r.ok?'Tarefa #'+data.id+' — '+data.status:data.error;await refresh()};
+$('import-form').onsubmit=async e=>{
+ e.preventDefault();
+ const files=Array.from($('import-files').files||[]);
+ const records=[];
+ try{
+  if(files.length<1||files.length>36)throw Error('Escolha de 1 a 36 arquivos JSON.');
+  for(const file of files){
+   if(file.size>150000)throw Error('Arquivo muito grande: '+file.name);
+   const value=JSON.parse(await file.text());
+   const items=Array.isArray(value)?value:[value];
+   for(const record of items){
+    const section=record.secao||record.section;
+    const content=record.texto||record.text;
+    if(typeof section==='string'&&typeof content==='string'&&content.trim().length>=60)
+     records.push({secao:section,texto:content});
+   }
+  }
+  if(records.length<1||records.length>36)throw Error('Nenhuma seção válida ou limite de 36 excedido.');
+  const response=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course:$('import-course').value,records})});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'Falha ao importar.');
+  $('import-notice').textContent=result.imported+' materiais importados, '+result.skipped+' duplicados ignorados.';
+  await refresh();
+ }catch(error){$('import-notice').textContent=error.message}
+};
 $('material-form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));try{const r=await fetch('/api/materials',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('material-notice').textContent=r.ok?'Material #'+data.id+' salvo com sucesso':data.error;await refresh()}catch(err){$('material-notice').textContent=err.message}};
 $('summarieslist').addEventListener('click',async()=>{const id=prompt('Informe o ID do resumo para abrir (veja a tabela acima):');if(!id||!/^[0-9]+$/.test(id))return;try{const r=await fetch('/api/summary/'+id);const data=await r.json();$('summary-view').textContent=r.ok?data.text:data.error}catch(e){$('summary-view').textContent=e.message}});
 $('refresh').onclick=refresh;Promise.all([refresh(),loadSyllabus()]).catch(e=>{$('worker').textContent=e.message});
