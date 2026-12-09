@@ -19,8 +19,46 @@ with connect() as db:
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS lesson_progress(course TEXT NOT NULL, subject TEXT NOT NULL, lesson INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, changed TEXT NOT NULL, PRIMARY KEY(course,subject,lesson))")
  db.execute("CREATE TABLE IF NOT EXISTS imports(fingerprint TEXT PRIMARY KEY, material_id INTEGER NOT NULL, imported_at TEXT NOT NULL)")
+ columns={row["name"] for row in db.execute("PRAGMA table_info(materials)")}
+ if "subject" not in columns:db.execute("ALTER TABLE materials ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
+ if "lesson_title" not in columns:db.execute("ALTER TABLE materials ADD COLUMN lesson_title TEXT NOT NULL DEFAULT ''")
+
 def syllabus():
  return json.loads((Path(__file__).parent/"syllabus.json").read_text(encoding="utf-8"))
+def study_library():
+ """Lista cursos e disciplinas com vínculos explícitos, sem associar por adivinhação."""
+ catalog=syllabus()
+ with connect() as db:
+  materials=[dict(row) for row in db.execute("SELECT id,course,title,subject,lesson_title,created FROM materials ORDER BY id DESC")]
+  summaries=[dict(row) for row in db.execute("SELECT id,material_id,created FROM summaries ORDER BY id DESC")]
+ by_material={}
+ for entry in summaries:
+  by_material.setdefault(entry["material_id"],entry)
+ by_course={name:[] for name in COURSES}
+ for material in materials:
+  material["summary_id"]=by_material.get(material["id"],{}).get("id")
+  by_course.setdefault(material["course"],[]).append(material)
+ result=[]
+ for course in COURSES:
+  course_materials=by_course.get(course,[])
+  known=catalog.get(course,[])
+  grouped=[]
+  for item in known:
+   its=[m for m in course_materials if m["subject"]==item["name"]]
+   grouped.append({"name":item["name"],"lessons":item["lessons"],"materials":its,
+                   "summary_count":sum(m["summary_id"] is not None for m in its)})
+  extras=sorted(set(m["subject"] for m in course_materials if m["subject"] and m["subject"] not in {x["name"] for x in known}))
+  for subject in extras:
+   its=[m for m in course_materials if m["subject"]==subject]
+   grouped.append({"name":subject,"lessons":[],"materials":its,"summary_count":sum(m["summary_id"] is not None for m in its)})
+  unknown=[m for m in course_materials if not m["subject"]]
+  if unknown:grouped.append({"name":"Não classificados","lessons":[],"materials":unknown,
+                             "summary_count":sum(m["summary_id"] is not None for m in unknown)})
+  result.append({"course":course,"subjects":grouped,
+                 "material_count":len(course_materials),
+                 "summary_count":sum(m["summary_id"] is not None for m in course_materials)})
+ return result
+
 def summarize(source):
  """Resumo extrativo local, sem inferências ou chamadas externas."""
  blocks=[x.strip() for x in re.split(r'(?<=[.!?])\s+|\n+',source) if len(x.strip())>=35]
@@ -58,6 +96,7 @@ class Web(BaseHTTPRequestHandler):
   if not self.guard():return
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
+  if path=="/api/library":return self.js(200,study_library())
   if path=="/api/syllabus":
    return self.js(200,syllabus())
   if path=="/api/progress":
@@ -77,7 +116,7 @@ class Web(BaseHTTPRequestHandler):
  def do_POST(self):
   if not self.guard():return
   path=urlparse(self.path).path
-  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch"):return self.js(404,{"error":"Não encontrado"})
+  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
   if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
   try:
@@ -87,6 +126,20 @@ class Web(BaseHTTPRequestHandler):
    o=json.loads(self.rfile.read(n))
    if not isinstance(o,dict):return self.js(400,{"error":"JSON inválido"})
    course=o.get("course")
+   if path=="/api/material-meta":
+    mid=o.get("material_id");subject=o.get("subject");lesson_title=o.get("lesson_title","")
+    if type(mid) is not int or not isinstance(subject,str) or not isinstance(lesson_title,str) or len(lesson_title)>180:
+     return self.js(400,{"error":"Dados de classificação inválidos"})
+    if subject and (len(subject)>180 or subject=="Não classificados"):return self.js(400,{"error":"Disciplina inválida"})
+    with connect() as db:
+     row=db.execute("SELECT course FROM materials WHERE id=?",(mid,)).fetchone()
+     if not row:return self.js(404,{"error":"Material inexistente"})
+     course=row["course"]
+     known=syllabus().get(course,[])
+     if subject and subject not in [item["name"] for item in known]:
+      return self.js(400,{"error":"Disciplina não cadastrada; mantenha sem classificação"})
+     db.execute("UPDATE materials SET subject=?,lesson_title=? WHERE id=?",(subject,lesson_title.strip(),mid))
+    return self.js(200,{"material_id":mid,"course":course,"subject":subject,"lesson_title":lesson_title.strip()})
    if path=="/api/summarize-batch":
     if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
     with connect() as db:
@@ -111,13 +164,19 @@ class Web(BaseHTTPRequestHandler):
      if not isinstance(section,str) or not 1<=len(section.strip())<=180 or not isinstance(body,str) or not 60<=len(body.strip())<=100000:
       return self.js(400,{"error":"Seção sem conteúdo suficiente ou tamanho excessivo"})
      digest=hashlib.sha256((course+"\\0"+section.strip()+"\\0"+body.strip()).encode("utf-8")).hexdigest()
-     prepared.append((section.strip(),body.strip(),digest))
+     subject=record.get("disciplina",record.get("subject",""))
+     lesson_title=record.get("aula",record.get("lesson_title",""))
+     if not isinstance(subject,str) or not isinstance(lesson_title,str) or len(lesson_title)>180:
+      return self.js(400,{"error":"Metadados da aula inválidos"})
+     known=[x["name"] for x in syllabus().get(course,[])]
+     if subject not in known:subject=""
+     prepared.append((section.strip(),body.strip(),digest,subject,lesson_title.strip()))
     imported=[];skipped=0
     with connect() as db:
-     for section,body,digest in prepared:
+     for section,body,digest,subject,lesson_title in prepared:
       existing=db.execute("SELECT material_id FROM imports WHERE fingerprint=?",(digest,)).fetchone()
       if existing:skipped+=1;continue
-      mid=db.execute("INSERT INTO materials(course,title,content,created) VALUES(?,?,?,?)",(course,section,body,datetime.now(timezone.utc).isoformat())).lastrowid
+      mid=db.execute("INSERT INTO materials(course,title,content,created,subject,lesson_title) VALUES(?,?,?,?,?,?)",(course,section,body,datetime.now(timezone.utc).isoformat(),subject,lesson_title)).lastrowid
       db.execute("INSERT INTO imports(fingerprint,material_id,imported_at) VALUES(?,?,?)",(digest,mid,datetime.now(timezone.utc).isoformat()))
       imported.append(mid)
     return self.js(201,{"imported":len(imported),"skipped":skipped,"material_ids":imported})
@@ -132,10 +191,12 @@ class Web(BaseHTTPRequestHandler):
     return self.js(200,{"course":course,"subject":subject,"lesson":lesson,"done":done})
    if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
    if path=="/api/materials":
-    title=o.get("title");content=o.get("content")
+    title=o.get("title");content=o.get("content");subject=o.get("subject","");lesson_title=o.get("lesson_title","")
     if not isinstance(title,str) or not 1<=len(title.strip())<=180 or not isinstance(content,str) or not 60<=len(content.strip())<=100000:return self.js(400,{"error":"Título ou conteúdo inválido"})
+    if not isinstance(subject,str) or not isinstance(lesson_title,str) or len(lesson_title)>180 or (subject and subject not in [x["name"] for x in syllabus().get(course,[])]):
+     return self.js(400,{"error":"Disciplina ou aula inválida"})
     with connect() as db:
-     item=db.execute("INSERT INTO materials(course,title,content,created) VALUES(?,?,?,?)",(course,title.strip(),content.strip(),datetime.now(timezone.utc).isoformat())).lastrowid
+     item=db.execute("INSERT INTO materials(course,title,content,created,subject,lesson_title) VALUES(?,?,?,?,?,?)",(course,title.strip(),content.strip(),datetime.now(timezone.utc).isoformat(),subject,lesson_title.strip())).lastrowid
     return self.js(201,{"id":item,"status":"salvo"})
    subject=o.get("subject");kind=o.get("kind")
    if not isinstance(subject,str) or not 1<=len(subject.strip())<=180 or kind not in ("Coletar aula","Gerar resumo","Revisar exercícios"):return self.js(400,{"error":"Dados inválidos"})
