@@ -95,6 +95,7 @@ class Web(BaseHTTPRequestHandler):
   if path=="/healthz":return self.js(200,{"status":"ok"})
   if not self.guard():return
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
+  if path=="/library.js":return self.respond(200,(Path(__file__).parent/"library.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/api/library":return self.js(200,study_library())
   if path=="/api/syllabus":
