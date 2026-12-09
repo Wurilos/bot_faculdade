@@ -1,4 +1,4 @@
-import base64, hmac, json, os, sqlite3
+import base64, hmac, json, os, sqlite3, re
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime,timezone
@@ -14,6 +14,18 @@ def connect():
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, course TEXT, subject TEXT, kind TEXT, status TEXT, created TEXT)")
  db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
+with connect() as db:
+ db.execute("CREATE TABLE IF NOT EXISTS summaries(id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL, job_id INTEGER NOT NULL, text TEXT NOT NULL, created TEXT)")
+def summarize(source):
+ """Extrativo e local, sem enviar conteúdo para IA externa."""
+ blocks=[x.strip() for x in re.split(r'(?<=[.!?])\\s+|\\n+',source) if len(x.strip())>=35]
+ result=[];seen=set()
+ for block in blocks:
+  norm=re.sub(r'\\s+',' ',block).lower()
+  if norm in seen:continue
+  seen.add(norm);result.append(block[:600])
+  if len(result)==12:break
+ return "# Resumo extrativo preliminar\\n\\n"+"\\n\\n".join("- "+item for item in result)+"\\n\\n> Confira os trechos no material original. Não houve análise de IA.\\n"
 def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
 class Web(BaseHTTPRequestHandler):
@@ -39,21 +51,54 @@ class Web(BaseHTTPRequestHandler):
   if path=="/healthz":return self.js(200,{"status":"ok"})
   if not self.guard():return
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
-  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"worker":"desativado: aguarda autenticação segura no portal"})
+  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Resumos locais disponíveis; coleta do portal desativada"})
+  if path.startswith("/api/material/"):
+   try: mid=int(path.rsplit("/",1)[1])
+   except ValueError:return self.js(400,{"error":"ID inválido"})
+   with connect() as db:item=db.execute("SELECT id,course,title,content,created FROM materials WHERE id=?",(mid,)).fetchone()
+   return self.js(200,dict(item)) if item else self.js(404,{"error":"Material inexistente"})
+  if path.startswith("/api/summary/"):
+   try: sid=int(path.rsplit("/",1)[1])
+   except ValueError:return self.js(400,{"error":"ID inválido"})
+   with connect() as db:item=db.execute("SELECT id,material_id,job_id,text,created FROM summaries WHERE id=?",(sid,)).fetchone()
+   return self.js(200,dict(item)) if item else self.js(404,{"error":"Resumo inexistente"})
   self.js(404,{"error":"Não encontrado"})
  def do_POST(self):
   if not self.guard():return
-  if urlparse(self.path).path!="/api/jobs":return self.js(404,{"error":"Não encontrado"})
+  path=urlparse(self.path).path
+  if path not in ("/api/jobs","/api/materials"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
   if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
   try:
    n=int(self.headers.get("Content-Length","0"))
-   if not 1<=n<=4096:return self.js(413,{"error":"Tamanho inválido"})
-   o=json.loads(self.rfile.read(n));course=o.get("course");subject=o.get("subject");kind=o.get("kind")
-   if course not in COURSES or not isinstance(subject,str) or not 1<=len(subject.strip())<=180 or kind not in ("Coletar aula","Gerar resumo","Revisar exercícios"):return self.js(400,{"error":"Dados inválidos"})
+   limit=150000 if path=="/api/materials" else 4096
+   if not 1<=n<=limit:return self.js(413,{"error":"Tamanho inválido"})
+   o=json.loads(self.rfile.read(n))
+   if not isinstance(o,dict):return self.js(400,{"error":"JSON inválido"})
+   course=o.get("course")
+   if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
+   if path=="/api/materials":
+    title=o.get("title");content=o.get("content")
+    if not isinstance(title,str) or not 1<=len(title.strip())<=180 or not isinstance(content,str) or not 60<=len(content.strip())<=100000:return self.js(400,{"error":"Título ou conteúdo inválido"})
+    with connect() as db:
+     item=db.execute("INSERT INTO materials(course,title,content,created) VALUES(?,?,?,?)",(course,title.strip(),content.strip(),datetime.now(timezone.utc).isoformat())).lastrowid
+    return self.js(201,{"id":item,"status":"salvo"})
+   subject=o.get("subject");kind=o.get("kind")
+   if not isinstance(subject,str) or not 1<=len(subject.strip())<=180 or kind not in ("Coletar aula","Gerar resumo","Revisar exercícios"):return self.js(400,{"error":"Dados inválidos"})
+   material=None
+   if kind=="Gerar resumo":
+    mid=o.get("material_id")
+    if type(mid) is not int:return self.js(400,{"error":"Selecione material para resumir"})
+    with connect() as db:material=db.execute("SELECT id,course,content FROM materials WHERE id=?",(mid,)).fetchone()
+    if not material or material["course"]!=course:return self.js(400,{"error":"Material não pertence ao curso"})
+   status="concluído" if kind=="Gerar resumo" else "aguardando motor"
    with connect() as db:
-    item=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,subject.strip(),kind,"aguardando motor",datetime.now(timezone.utc).isoformat())).lastrowid
-   return self.js(201,{"id":item,"status":"aguardando motor"})
-  except (ValueError,TypeError):return self.js(400,{"error":"JSON inválido"})
+    item=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,subject.strip(),kind,status,datetime.now(timezone.utc).isoformat())).lastrowid
+    summary_id=None
+    if material:
+     summary_id=db.execute("INSERT INTO summaries(material_id,job_id,text,created) VALUES(?,?,?,?)",(material["id"],item,summarize(material["content"]),datetime.now(timezone.utc).isoformat())).lastrowid
+   return self.js(201,{"id":item,"status":status,"summary_id":summary_id})
+  except (ValueError,TypeError,json.JSONDecodeError):
+   return self.js(400,{"error":"JSON inválido"})
 if __name__=="__main__":
  ThreadingHTTPServer((os.environ.get("NEXO_WEB_BIND","127.0.0.1"),int(os.environ.get("NEXO_WEB_PORT","18095"))),Web).serve_forever()
