@@ -19,6 +19,7 @@ class DiscoveryV43Tests(unittest.TestCase):
         a={'text':'Conhecer os modelos tradicionais','href':'https://www.estudesemfronteiras.com/aulas/modelos'}
         b={'text':'Conhecer Modelo Incremental','href':'https://www.estudesemfronteiras.com/aulas/incremental'}
         self.worker.candidate_pages=lambda:[page('grade',[a]),page('disciplina',[a,b])]
+        self.worker.dismiss_optional_popups=lambda page:0
         self.worker.discover()
         data=json.loads((self.worker.output/'catalogo_aulas.json').read_text(encoding='utf-8'))
         self.assertEqual(len(data['pages_scanned']),2)
