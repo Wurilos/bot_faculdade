@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urljoin, urlsplit, urlunsplit
 from playwright.sync_api import sync_playwright
 
-HOME = 'https://www.estudesemfronteiras.com/log_in/index.php'
+HOME = 'https://app.estudesemfronteiras.com/log_in/index.php'
 SECTION_NAMES = ['Apresentação', 'Desafio', 'Infográfico', 'Conteúdo do Livro', 'Dica do Professor', 'Exercícios', 'Na prática', 'Saiba mais']
 FORBIDDEN = re.compile(r'(enviar|submeter|confirmar|finalizar|concluir|salvar|responder|corrigir|entregar|realizar prova|iniciar prova|fazer prova|pagar|comprar|excluir|deletar|logout|sair|matricular)', re.I)
 SAFE_EXPAND = re.compile(r'^(?:ver (?:mais|conteúdo|conteudo|imagem|detalhes)|ler mais|mostrar mais|expandir|ampliar|abrir (?:imagem|conteúdo|conteudo|infográfico|infografico)|visualizar|próximo slide|proximo slide)$', re.I)
