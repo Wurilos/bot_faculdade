@@ -56,4 +56,4 @@ class Web(BaseHTTPRequestHandler):
    return self.js(201,{"id":item,"status":"aguardando motor"})
   except (ValueError,TypeError):return self.js(400,{"error":"JSON inválido"})
 if __name__=="__main__":
- ThreadingHTTPServer(("0.0.0.0",8095),Web).serve_forever()
+ ThreadingHTTPServer((os.environ.get("NEXO_WEB_BIND","127.0.0.1"),int(os.environ.get("NEXO_WEB_PORT","18095"))),Web).serve_forever()
