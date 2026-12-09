@@ -1,0 +1,68 @@
+import base64
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+SERVER = pathlib.Path(__file__).resolve().parents[1] / "web" / "server.py"
+
+class WebIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.password="local_test_password_123456789_xyz"
+        cls.port=18761
+        env=dict(os.environ,NEXO_DATA_DIR=cls.tmp.name,NEXO_WEB_USER="test",
+                 NEXO_WEB_PASSWORD=cls.password,NEXO_WEB_BIND="127.0.0.1",NEXO_WEB_PORT=str(cls.port))
+        cls.proc=subprocess.Popen([sys.executable,str(SERVER)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        for _ in range(80):
+            try:
+                with urlopen(f"http://127.0.0.1:{cls.port}/healthz",timeout=1):
+                    break
+            except Exception:
+                if cls.proc.poll() is not None:raise RuntimeError("Web worker exited")
+                time.sleep(.1)
+        else:raise RuntimeError("Web worker unavailable")
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate();cls.proc.wait(timeout=5);cls.tmp.cleanup()
+    def request(self,path,data=None,authenticate=True):
+        headers={}
+        if authenticate:
+            token=base64.b64encode(("test:"+self.password).encode()).decode()
+            headers["Authorization"]="Basic "+token
+        if data is not None:headers["Content-Type"]="application/json"
+        r=Request(f"http://127.0.0.1:{self.port}"+path,headers=headers,data=json.dumps(data).encode() if data is not None else None)
+        try:
+            with urlopen(r,timeout=6) as res:
+                return res.status,json.loads(res.read()) if path!="/" else {}
+        except HTTPError as ex:return ex.code,{}
+    def test_end_to_end(self):
+        self.assertEqual(self.request("/api/state",authenticate=False)[0],401)
+        status,data=self.request("/api/state")
+        self.assertEqual(status,200)
+        self.assertEqual(len(data["courses"]),4)
+        payload={"course":"Engenharia de Software","title":"Modelos de desenvolvimento",
+                 "content":"A prototipação permite validar uma representação inicial do sistema com os usuários. O modelo em cascata organiza o desenvolvimento em etapas sequenciais. O modelo espiral incorpora análise de riscos a cada iteração."}
+        status,material=self.request("/api/materials",payload)
+        self.assertEqual(status,201)
+        mid=material["id"]
+        self.assertEqual(self.request("/api/material/"+str(mid))[0],200)
+        status,job=self.request("/api/jobs",{"course":"Engenharia de Software","subject":"Modelos","kind":"Gerar resumo","material_id":mid})
+        self.assertEqual(status,201)
+        self.assertEqual(job["status"],"concluído")
+        status,summary=self.request("/api/summary/"+str(job["summary_id"]))
+        self.assertEqual(status,200)
+        self.assertIn("prototipação",summary["text"])
+        status,data=self.request("/api/state")
+        self.assertEqual(len(data["materials"]),1)
+        self.assertEqual(len(data["summaries"]),1)
+        self.assertEqual(self.request("/api/jobs",{"course":"Curso falso","subject":"x","kind":"Gerar resumo","material_id":mid})[0],400)
+if __name__=="__main__":unittest.main()
