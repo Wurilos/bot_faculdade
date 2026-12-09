@@ -1,5 +1,5 @@
 
-const $=id=>document.getElementById(id);let state;let syllabus={};
+const $=id=>document.getElementById(id);let state;let syllabus={};let progress=[];
 function table(head,rows){const t=document.createElement('table'),r=t.insertRow();head.forEach(h=>{let x=document.createElement('th');x.textContent=h;r.append(x)});rows.forEach(row=>{let tr=t.insertRow();row.forEach(v=>{let td=tr.insertCell();td.textContent=String(v??'')})});return t}
 function show(id,head,rows){$(id).replaceChildren(table(head,rows))}
 function renderSyllabus(){
@@ -8,7 +8,19 @@ function renderSyllabus(){
   const d=document.createElement('details'),sum=document.createElement('summary');sum.textContent=subject.name+' — '+subject.lessons.length+' aulas';d.append(sum);
   const list=document.createElement('ol');
   subject.lessons.forEach((lesson,index)=>{
-   const item=document.createElement('li');item.append(document.createTextNode(lesson+' '));
+   const item=document.createElement('li');
+   const box=document.createElement('input');box.type='checkbox';box.style.width='auto';box.style.margin='0 8px 0 0';
+   box.checked=progress.some(p=>p.course==='Engenharia de Software'&&p.subject===subject.name&&p.lesson===index+1&&p.done===1);
+   box.setAttribute('aria-label','Marcar aula '+(index+1)+' como concluída');
+   box.addEventListener('change',async()=>{
+    box.disabled=true;
+    try{
+     const r=await fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({course:'Engenharia de Software',subject:subject.name,lesson:index+1,done:box.checked})});
+     if(!r.ok)throw Error('Erro ao salvar o progresso');
+     progress=await (await fetch('/api/progress')).json();renderSyllabus();
+    }catch(e){box.checked=!box.checked;alert(e.message)}
+    finally{box.disabled=false}
+   });item.append(box);item.append(document.createTextNode(lesson+' '));
    const btn=document.createElement('button');btn.className='smallbtn';btn.type='button';btn.textContent='Selecionar';
    btn.addEventListener('click',()=>{
     $('course').value='Engenharia de Software';
@@ -18,7 +30,7 @@ function renderSyllabus(){
   });d.append(list);root.append(d);
  }
 }
-async function loadSyllabus(){const r=await fetch('/api/syllabus');if(!r.ok)throw Error('Catálogo indisponível');syllabus=await r.json();renderSyllabus()}
+async function loadSyllabus(){const [r,p]=await Promise.all([fetch('/api/syllabus'),fetch('/api/progress')]);if(!r.ok||!p.ok)throw Error('Catálogo indisponível');syllabus=await r.json();progress=await p.json();renderSyllabus()}
 
 async function refresh(){const r=await fetch('/api/state');if(!r.ok)throw Error('Falha de autenticação');state=await r.json();$('c').textContent=state.courses.length;$('j').textContent=state.jobs.length;$('m').textContent=state.materials.length;
 const courses=state.courses.map((c,i)=>[c,i===0?'9 disciplinas informadas':'Grade pendente']);show('overviewcourses',['Curso','Situação'],courses);show('courseslist',['Curso','Situação'],courses);
