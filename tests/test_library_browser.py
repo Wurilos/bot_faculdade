@@ -70,7 +70,8 @@ class LibraryBrowser(unittest.TestCase):
         page.get_by_role("button",name="Abrir material").click()
         page.locator("#library-summary-text").get_by_text("prototipação",exact=False).wait_for(timeout=7000)
         self.assertIn("prototipação",page.locator("#library-summary-text").inner_text())
-        self.assertIn("cascata",page.locator("#library-original-text").inner_text())
+        page.wait_for_function("document.getElementById('library-original-text').textContent.includes('cascata')",timeout=6000)
+        self.assertIn("cascata",page.locator("#library-original-text").text_content())
         self.assertFalse(errors,"; ".join(errors))
         page.close()
 
