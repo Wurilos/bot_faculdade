@@ -8,6 +8,8 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+dist/
+build/
 playwright/.auth/
 user_data/
 profiles/

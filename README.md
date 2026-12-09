@@ -1,22 +1,44 @@
-# NEXO Acadêmico — Bot Faculdade
+# NEXO Acadêmico 4.3 — Windows
 
-Aplicativo Windows para organizar estudos, catalogar aulas, coletar materiais autorizados e preparar resumos para revisão acadêmica.
+Aplicativo desktop para **coleta de estudo assistida**, catálogo de aulas, relatórios e resumo opcional com IA local. Não envia provas, exercícios ou outras avaliações.
 
-## Estado do projeto
-- Versão local mais recente disponível: **4.3**.
-- Repositório inicializado para receber o código-fonte.
-- A coleta na Estude Sem Fronteiras **ainda não foi homologada em sessão real**.
-- O programa não deve enviar ou concluir avaliações automaticamente.
+## Instalação
 
-## Desenvolvimento
-Tecnologias: Python, Playwright, CustomTkinter e Ollama opcional.
+Windows 10/11, Python 3.11+:
 
-## Segurança
-Não suba cookies, sessões autenticadas, credenciais, relatórios pessoais, materiais privados da faculdade ou arquivos `.env`. O código-fonte pode ser versionado, mas os dados do usuário ficam somente no computador.
+1. Extraia o ZIP.
+2. Execute `INICIAR_WINDOWS.bat` (instala dependências e Chromium na primeira vez).
+3. Use **Abrir navegador** e faça login pessoalmente na plataforma.
+4. Abra a grade para mapear links no Catálogo, ou uma aula para coletar suas seções.
+5. Para coletar várias aulas, abra **Catálogo de aulas**, clique em **Mapear página atual**, escolha os links desejados e clique **+ Adicionar à fila** para cada aula; então **Coletar fila selecionada**. A fila processa até 30 links por execução e grava `dados/fila_ultimo_relatorio.json`.
+6. Na fila, a opção **Retomar automaticamente** pula somente aulas cuja coleta anterior terminou com 8/8 seções e nenhuma pendência. O checkpoint fica em `dados/fila_checkpoints.json`; desmarque para repetir todas. O relatório é atualizado após cada aula.
+7. Para uma única aula, escolha **Coleta de aulas** e inicie. Depois consulte **Arquivos e resumos**.
 
-## Próximas etapas
-1. Publicar os arquivos da versão 4.3.
-2. Validar o aplicativo no Windows.
-3. Homologar a coleta de uma aula real.
-4. Implementar descoberta de disciplinas e aprimorar a leitura visual.
-5. Adicionar resumos com IA fundamentados nas fontes.
+### IA local (opcional)
+
+Instale o [Ollama](https://ollama.com/) no Windows e execute `ollama pull qwen2.5:3b` no terminal. Em **Arquivos e resumos**, selecione uma coleta e clique em **Gerar resumo com IA local**. A IA usa apenas `127.0.0.1:11434` e não faz upload para fornecedores externos. A execução requer capacidade de memória local e pode levar tempo. Os textos obtidos podem conter erros; confira com as capturas.
+
+## Segurança e limitações
+
+- Login manual. Nunca coloque senhas no código.
+- `dados/` contém o perfil do navegador, informações de estudos e possivelmente dados privados: não envie ao GitHub e não compartilhe sem revisar.
+- Não contorna CAPTCHA, bloqueios, autenticação nem restrições de acesso.
+- Uma coleta com 0/8 seções é falha, não sucesso. Conteúdos repetidos são sinalizados como pendência.
+- Capturas de imagem de vídeos, slides e conteúdos dinâmicos podem precisar de revisão.
+- Testes locais não substituem testes na plataforma autenticada.
+
+## Testes
+
+`python -m unittest discover -s tests -v`
+
+## Repositório
+
+`.gitignore` exclui `dados/`, sessões do navegador, logs e ambientes virtuais. Crie um repositório **privado**, revise os arquivos e publique o código-fonte, sem materiais acadêmicos protegidos ou credenciais.
+
+Veja `RELEASE_4_1.md` para os recursos novos, os limites da fila e os testes.
+
+Veja `RELEASE_4_2.md` para o mecanismo de retomada, limitações e testes.
+
+## Novidades da v4.3
+
+No Catálogo de aulas, clique **Mapear abas abertas**. O NEXO examina as abas já abertas da plataforma, coleta apenas os links visíveis e deduplica. Consulte `dados/catalogo_aulas.json` se encontrar um catálogo vazio. Consulte também `RELEASE_4_3.md`.
