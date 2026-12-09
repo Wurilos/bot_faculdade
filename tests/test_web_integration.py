@@ -77,4 +77,19 @@ class WebIntegration(unittest.TestCase):
         self.assertEqual(len(data["materials"]),1)
         self.assertEqual(len(data["summaries"]),1)
         self.assertEqual(self.request("/api/jobs",{"course":"Curso falso","subject":"x","kind":"Gerar resumo","material_id":mid})[0],400)
+        import_payload={"course":"Engenharia de Software","records":[
+            {"secao":"Conceitos de Software","texto":"O ciclo de vida descreve as etapas de um produto de software, desde o levantamento de requisitos até manutenção e evolução do sistema."},
+            {"secao":"Prototipação","texto":"Um protótipo é uma representação preliminar do produto que permite obter comentários dos usuários antes da entrega definitiva."}
+        ]}
+        status,first=self.request("/api/import",import_payload)
+        self.assertEqual(status,201)
+        self.assertEqual(first["imported"],2)
+        status,second=self.request("/api/import",import_payload)
+        self.assertEqual(second["imported"],0)
+        self.assertEqual(second["skipped"],2)
+        self.assertEqual(self.request("/api/import",dict(import_payload,records=[]))[0],400)
+        self.assertEqual(self.request("/api/import",dict(import_payload,course="Curso falso"))[0],400)
+        status,final=self.request("/api/state")
+        self.assertEqual(len(final["materials"]),3)
+
 if __name__=="__main__":unittest.main()
