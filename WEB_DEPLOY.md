@@ -50,3 +50,21 @@ Teste integrado: `python3 -m unittest discover -s tests -p test_web_integration.
 - Teste integrado ampliado: `python3 -m unittest discover -s tests -p test_web_integration.py -v`.
 - As grades das outras três pós-graduações continuam pendentes de levantamento.
 - A coleta web via Playwright permanece desativada até homologação de sessão e navegação.
+
+## Importação em lote e estudo por resumos
+
+1. No aplicativo Windows do NEXO, colete uma aula usando seu login legítimo.
+2. No painel web, abra **Materiais** → **Importar aulas coletadas no Windows**.
+3. Selecione os JSON da pasta `paginas` da coleta, escolha o curso e importe.
+4. O sistema grava até 36 seções por envio, validando conteúdo e eliminando repetidos por hash.
+5. No mesmo painel, selecione o curso e clique **Gerar resumos pendentes**.
+6. O resultado é **extrativo**: contém trechos originais organizados, sem modelo de IA. Confira tudo antes de estudar ou utilizar em atividades.
+
+O login no portal ocorre no navegador Windows. **Não** envie seu perfil do Chromium, cookies ou senhas ao GitHub nem ao painel de materiais.
+
+## Testes e limites
+- Testes da API web: `python3 -m unittest discover -s tests -p test_web_integration.py -v`.
+- Testes completos de engine e navegador: workflow `.github/workflows/validate.yml` executa em ambiente com Chromium.
+- A coleta autônoma do portal a partir da VPS **não está habilitada**; falta homologação com sessão autenticada. Não existe envio de provas.
+- `/healthz` é público somente na interface local (loopback da VPS); demais endpoints exigem credenciais.
+- Os dados de estudo permanecem no SQLite local `webdata/nexo.db` e não são enviados a serviços de IA.
