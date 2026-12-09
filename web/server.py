@@ -1,0 +1,59 @@
+import base64, hmac, json, os, sqlite3
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+from datetime import datetime,timezone
+from urllib.parse import urlparse
+ROOT=Path(os.environ.get("NEXO_DATA_DIR","/data"));ROOT.mkdir(parents=True,exist_ok=True)
+DB=ROOT/"nexo.db"
+USERNAME=os.environ.get("NEXO_WEB_USER","admin")
+PASSWORD=os.environ.get("NEXO_WEB_PASSWORD","")
+if len(PASSWORD)<20:raise RuntimeError("NEXO_WEB_PASSWORD requer 20 caracteres ou mais")
+COURSES=["Engenharia de Software","Ciência de Dados e Big Data Analytics","Inteligência Artificial na Prática","MBA em Social Media e Tráfego Pago"]
+def connect():
+ c=sqlite3.connect(DB,timeout=15);c.row_factory=sqlite3.Row;return c
+with connect() as db:
+ db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, course TEXT, subject TEXT, kind TEXT, status TEXT, created TEXT)")
+ db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
+def read(sql):
+ with connect() as db:return [dict(x) for x in db.execute(sql)]
+class Web(BaseHTTPRequestHandler):
+ def log_message(self,fmt,*args):print(fmt%args,flush=True)
+ def authorized(self):
+  value=self.headers.get("Authorization","")
+  try:
+   if not value.startswith("Basic "):return False
+   u,p=base64.b64decode(value[6:],validate=True).decode().split(":",1)
+   return hmac.compare_digest(u,USERNAME) and hmac.compare_digest(p,PASSWORD)
+  except (ValueError,UnicodeError):return False
+ def respond(self,code,content,ctype):
+  self.send_response(code);self.send_header("Content-Type",ctype);self.send_header("Cache-Control","no-store")
+  self.send_header("X-Frame-Options","DENY");self.send_header("X-Content-Type-Options","nosniff")
+  self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+  self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
+ def js(self,code,value):self.respond(code,json.dumps(value,ensure_ascii=False).encode(),"application/json; charset=utf-8")
+ def guard(self):
+  if self.authorized():return True
+  self.send_response(401);self.send_header("WWW-Authenticate",'Basic realm="NEXO"');self.send_header("Cache-Control","no-store");self.end_headers();return False
+ def do_GET(self):
+  path=urlparse(self.path).path
+  if path=="/healthz":return self.js(200,{"status":"ok"})
+  if not self.guard():return
+  if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
+  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"worker":"desativado: aguarda autenticação segura no portal"})
+  self.js(404,{"error":"Não encontrado"})
+ def do_POST(self):
+  if not self.guard():return
+  if urlparse(self.path).path!="/api/jobs":return self.js(404,{"error":"Não encontrado"})
+  origin=self.headers.get("Origin","")
+  if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
+  try:
+   n=int(self.headers.get("Content-Length","0"))
+   if not 1<=n<=4096:return self.js(413,{"error":"Tamanho inválido"})
+   o=json.loads(self.rfile.read(n));course=o.get("course");subject=o.get("subject");kind=o.get("kind")
+   if course not in COURSES or not isinstance(subject,str) or not 1<=len(subject.strip())<=180 or kind not in ("Coletar aula","Gerar resumo","Revisar exercícios"):return self.js(400,{"error":"Dados inválidos"})
+   with connect() as db:
+    item=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,subject.strip(),kind,"aguardando motor",datetime.now(timezone.utc).isoformat())).lastrowid
+   return self.js(201,{"id":item,"status":"aguardando motor"})
+  except (ValueError,TypeError):return self.js(400,{"error":"JSON inválido"})
+if __name__=="__main__":
+ ThreadingHTTPServer(("0.0.0.0",8095),Web).serve_forever()
