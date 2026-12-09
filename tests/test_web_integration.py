@@ -98,6 +98,33 @@ class WebIntegration(unittest.TestCase):
         self.assertEqual(repeated["generated"],0)
         status,final=self.request("/api/state")
         self.assertEqual(len(final["summaries"]),3)
+        status,library=self.request("/api/library")
+        self.assertEqual(status,200)
+        eng=next(c for c in library if c["course"]=="Engenharia de Software")
+        self.assertEqual(eng["material_count"],3)
+        self.assertEqual(eng["summary_count"],3)
+        unknown=next(d for d in eng["subjects"] if d["name"]=="Não classificados")
+        self.assertEqual(len(unknown["materials"]),3)
+        self.assertEqual(self.request("/api/library",authenticate=False)[0],401)
+        status,mapped=self.request("/api/material-meta",{"material_id":mid,
+            "subject":"CICLO DE VIDA DE SOFTWARE","lesson_title":"Conhecer os modelos tradicionais"})
+        self.assertEqual(status,200)
+        status,library=self.request("/api/library")
+        eng=next(c for c in library if c["course"]=="Engenharia de Software")
+        discipline=next(d for d in eng["subjects"] if d["name"]=="CICLO DE VIDA DE SOFTWARE")
+        self.assertEqual(len(discipline["materials"]),1)
+        self.assertEqual(discipline["materials"][0]["summary_id"],job["summary_id"])
+        self.assertEqual(discipline["materials"][0]["lesson_title"],"Conhecer os modelos tradicionais")
+        unknown=next(d for d in eng["subjects"] if d["name"]=="Não classificados")
+        self.assertEqual(len(unknown["materials"]),2)
+        status,bad=self.request("/api/material-meta",{"material_id":mid,
+            "subject":"Uma disciplina não existente","lesson_title":"Teste"})
+        self.assertEqual(status,400)
+        status,still=self.request("/api/library")
+        eng=next(c for c in still if c["course"]=="Engenharia de Software")
+        discipline=next(d for d in eng["subjects"] if d["name"]=="CICLO DE VIDA DE SOFTWARE")
+        self.assertEqual(len(discipline["materials"]),1)
+
 
 
 if __name__=="__main__":unittest.main()
