@@ -1,7 +1,25 @@
 
-const $=id=>document.getElementById(id);let state;
+const $=id=>document.getElementById(id);let state;let syllabus={};
 function table(head,rows){const t=document.createElement('table'),r=t.insertRow();head.forEach(h=>{let x=document.createElement('th');x.textContent=h;r.append(x)});rows.forEach(row=>{let tr=t.insertRow();row.forEach(v=>{let td=tr.insertCell();td.textContent=String(v??'')})});return t}
 function show(id,head,rows){$(id).replaceChildren(table(head,rows))}
+function renderSyllabus(){
+ const root=$('syllabus-list');root.replaceChildren();
+ for(const subject of (syllabus['Engenharia de Software']||[])){
+  const d=document.createElement('details'),sum=document.createElement('summary');sum.textContent=subject.name+' — '+subject.lessons.length+' aulas';d.append(sum);
+  const list=document.createElement('ol');
+  subject.lessons.forEach((lesson,index)=>{
+   const item=document.createElement('li');item.append(document.createTextNode(lesson+' '));
+   const btn=document.createElement('button');btn.className='smallbtn';btn.type='button';btn.textContent='Selecionar';
+   btn.addEventListener('click',()=>{
+    $('course').value='Engenharia de Software';
+    document.querySelector('#form input[name="subject"]').value=subject.name+' — #'+(index+1)+' '+lesson;
+    document.querySelector('[data-page="jobs"]').click();
+   });item.append(btn);list.append(item);
+  });d.append(list);root.append(d);
+ }
+}
+async function loadSyllabus(){const r=await fetch('/api/syllabus');if(!r.ok)throw Error('Catálogo indisponível');syllabus=await r.json();renderSyllabus()}
+
 async function refresh(){const r=await fetch('/api/state');if(!r.ok)throw Error('Falha de autenticação');state=await r.json();$('c').textContent=state.courses.length;$('j').textContent=state.jobs.length;$('m').textContent=state.materials.length;
 const courses=state.courses.map((c,i)=>[c,i===0?'9 disciplinas informadas':'Grade pendente']);show('overviewcourses',['Curso','Situação'],courses);show('courseslist',['Curso','Situação'],courses);
 const selected=$('course').value;$('course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('course').append(o)});if(state.courses.includes(selected))$('course').value=selected;const matSelected=$('material-course').value;$('material-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('material-course').append(o)});if(state.courses.includes(matSelected))$('material-course').value=matSelected;const sel=$('material-choice');const old=sel.value;sel.replaceChildren();let none=document.createElement('option');none.value='';none.textContent='Selecione um material';sel.append(none);state.materials.forEach(m=>{let o=document.createElement('option');o.value=m.id;o.textContent=m.title+' · '+m.course;sel.append(o)});sel.value=old;
@@ -10,4 +28,4 @@ document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{document.querySelect
 $('form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));if(obj.material_id)obj.material_id=Number(obj.material_id);const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('notice').textContent=r.ok?'Tarefa #'+data.id+' — '+data.status:data.error;await refresh()};
 $('material-form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));try{const r=await fetch('/api/materials',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('material-notice').textContent=r.ok?'Material #'+data.id+' salvo com sucesso':data.error;await refresh()}catch(err){$('material-notice').textContent=err.message}};
 $('summarieslist').addEventListener('click',async()=>{const id=prompt('Informe o ID do resumo para abrir (veja a tabela acima):');if(!id||!/^[0-9]+$/.test(id))return;try{const r=await fetch('/api/summary/'+id);const data=await r.json();$('summary-view').textContent=r.ok?data.text:data.error}catch(e){$('summary-view').textContent=e.message}});
-$('refresh').onclick=refresh;refresh().catch(e=>{$('worker').textContent=e.message});
+$('refresh').onclick=refresh;Promise.all([refresh(),loadSyllabus()]).catch(e=>{$('worker').textContent=e.message});
