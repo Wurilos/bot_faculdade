@@ -40,3 +40,13 @@ A implantação usa a rede do host exclusivamente para contornar o esgotamento d
 
 ## Homologação de resumos
 Teste integrado: `python3 -m unittest discover -s tests -p test_web_integration.py -v`. A execução cria um banco temporário e não modifica a base real. O resumo é extrativo, não utiliza ainda um modelo de linguagem.
+
+## Catálogo e acompanhamento — atualização de 09/12/2026
+- `GET /api/syllabus`: grade de Engenharia de Software (9 disciplinas, 36 aulas).
+- `GET /api/progress`: acompanhamento de aulas marcadas manualmente.
+- `POST /api/progress`: salva ou desfaz uma conclusão manual de aula, validando curso, disciplina e índice.
+- Na página **Pós-graduações**, abra a disciplina, marque aulas ou clique em **Selecionar** para preencher uma tarefa.
+- Progresso manual não equivale a confirmação oficial da plataforma acadêmica.
+- Teste integrado ampliado: `python3 -m unittest discover -s tests -p test_web_integration.py -v`.
+- As grades das outras três pós-graduações continuam pendentes de levantamento.
+- A coleta web via Playwright permanece desativada até homologação de sessão e navegação.
