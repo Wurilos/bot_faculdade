@@ -77,7 +77,7 @@ class Web(BaseHTTPRequestHandler):
  def do_POST(self):
   if not self.guard():return
   path=urlparse(self.path).path
-  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import"):return self.js(404,{"error":"Não encontrado"})
+  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
   if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
   try:
@@ -87,6 +87,17 @@ class Web(BaseHTTPRequestHandler):
    o=json.loads(self.rfile.read(n))
    if not isinstance(o,dict):return self.js(400,{"error":"JSON inválido"})
    course=o.get("course")
+   if path=="/api/summarize-batch":
+    if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
+    with connect() as db:
+     materials=db.execute("SELECT m.id,m.title,m.content FROM materials m WHERE m.course=? AND NOT EXISTS (SELECT 1 FROM summaries s WHERE s.material_id=m.id) ORDER BY m.id LIMIT 36",(course,)).fetchall()
+     produced=[]
+     for material in materials:
+      at=datetime.now(timezone.utc).isoformat()
+      job=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,material["title"],"Gerar resumo","concluído",at)).lastrowid
+      sid=db.execute("INSERT INTO summaries(material_id,job_id,text,created) VALUES(?,?,?,?)",(material["id"],job,summarize(material["content"]),at)).lastrowid
+      produced.append(sid)
+    return self.js(200,{"generated":len(produced),"summary_ids":produced,"limit_per_run":36})
    if path=="/api/import":
     if course not in COURSES:return self.js(400,{"error":"Curso inválido"})
     records=o.get("records")
