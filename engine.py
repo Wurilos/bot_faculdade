@@ -42,6 +42,29 @@ def clean_url(raw, base=HOME):
         return None
     return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ''))
 
+LOGIN_PAGES = {'index.php','login.php','auth.php'}
+SAFE_PORTAL_PROMPTS = {'Agora não','Fechar','Não, obrigado','Não obrigado','Dispensar'}
+
+def portal_stage(url, section_count=0):
+    """Classifica páginas sem interpretar todo /log_in/ como tela de login."""
+    path=urlsplit(url).path.casefold()
+    filename=path.rsplit('/',1)[-1]
+    if not allowed(url):
+        return 'outside'
+    if '/log_in/' in path and filename in LOGIN_PAGES:
+        return 'login'
+    if filename=='indicacao.php':
+        return 'promotion'
+    if filename=='my_courses.php':
+        return 'courses'
+    if filename=='oferece_certificado_parcial.php':
+        return 'interstitial'
+    if filename=='start_lessons_pos.php':
+        return 'subjects'
+    if section_count >= 2:
+        return 'lesson'
+    return 'unknown'
+
 def forbidden_path(url):
     """Conservative blocklist for evaluation and state-changing destinations.
     This is NOT a guarantee that an arbitrary LMS page is read-only.
@@ -177,11 +200,64 @@ class Worker:
         if not allowed(self.page.url):self.page.goto(HOME,wait_until='domcontentloaded',timeout=45000)
         self.emit('status','Navegador aberto. Faça login e abra uma aula antes de coletar.')
 
+    def dismiss_optional_popups(self, page):
+        """Fecha somente modais opcionais conhecidos; nunca envia formulários."""
+        closed=0
+        for _ in range(4):
+            found=False
+            try:
+                # Os pop-ups observados usam modais Bootstrap.
+                dialogs=page.locator('.modal.show, .modal.in, [role="dialog"][aria-modal="true"]')
+                for idx in range(min(dialogs.count(),8)):
+                    modal=dialogs.nth(idx)
+                    if not modal.is_visible():continue
+                    title=(modal.locator('.modal-title').first.inner_text(timeout=500) if modal.locator('.modal-title').count() else '').strip()
+                    body=modal.inner_text(timeout=700)[:700].casefold()
+                    optional=(any(v in title.casefold() for v in ('opinião','novidade','parabéns','acesso premiado','bolsa')) or
+                              any(v in body for v in ('avalie','avaliação da faculdade','certificado extra','desconto especial','pós-graduação em nutrição','seja bem-vindo')))
+                    if not optional:continue
+                    for label in ('Agora não','Fechar'):
+                        btn=modal.get_by_role('button',name=label,exact=True)
+                        if btn.count() and btn.first.is_visible():
+                            btn.first.click(timeout=1800);closed+=1;found=True;break
+                    if found:break
+                    # X apenas no cabeçalho de modal promocional identificado.
+                    close=modal.locator('.modal-header button.close, .modal-header [data-dismiss="modal"], .modal-header .btn-close')
+                    if close.count() and close.first.is_visible():
+                        close.first.click(timeout=1800);closed+=1;found=True;break
+            except Exception as exc:
+                self.emit('log',f'Pop-up: {type(exc).__name__}; intervenção manual possível.')
+            if not found:break
+            page.wait_for_timeout(250)
+        if closed:self.emit('status',f'{closed} aviso(s) promocional(is) dispensado(s), sem envio de formulário.')
+        return closed
+
+    def portal_status(self, page):
+        matches=max((self.section_matches(f) for f in page.frames), default=0)
+        stage=portal_stage(page.url,matches)
+        if stage=='login':
+            return stage,'Faça login no portal e confirme manualmente o código recebido pelo WhatsApp.'
+        if stage=='promotion':
+            return stage,'Página de indicação: use «Ir para meus cursos» manualmente.'
+        if stage=='courses':
+            return stage,'Meus cursos: clique em «Iniciar aulas» no curso escolhido.'
+        if stage=='interstitial':
+            return stage,'Aviso de certificado: selecione «Ir para minhas aulas» para continuar.'
+        if stage=='subjects':
+            return stage,'Lista de disciplinas: selecione «Aulas» (verde), nunca «Avaliação».'
+        if stage=='lesson':
+            return stage,f'Aula detectada: {matches}/8 seções identificadas.'
+        return stage,'Aula ainda não reconhecida; abra uma seção no navegador antes de coletar.'
+
     def discover(self):
         """Descobre links em TODAS as abas autorizadas abertas, sem avançar nem enviar formulários."""
         pages=self.candidate_pages()
         if not pages:
-            self.emit('error','Nenhuma aba autenticada da plataforma está aberta.');return
+            self.emit('error','Nenhuma aba da plataforma está aberta.');return
+        for page in pages:
+            self.dismiss_optional_popups(page)
+        if not any(self.portal_status(p)[0] in ('lesson','subjects','unknown') for p in pages):
+            self.emit('error','Abra uma disciplina e selecione Aulas antes de catalogar.');return
         raw=[];scanned=[];errors=[]
         for page in pages:
             scanned.append({'page_path':urlsplit(page.url).path,'frames':len(page.frames)})
@@ -217,7 +293,9 @@ class Worker:
             self.page=p
             if not allowed(p.url) or forbidden_path(p.url):
                 self.emit('error','A navegação redirecionou para uma página não autorizada.');return False
-            self.emit('status',f'Página selecionada aberta: {urlsplit(p.url).path}')
+            self.dismiss_optional_popups(p)
+            stage,note=self.portal_status(p)
+            self.emit('status',f'Página selecionada: {note}')
             return True
         except Exception as exc:
             self.emit('error',f'Não foi possível abrir o endereço: {type(exc).__name__}')
@@ -226,8 +304,9 @@ class Worker:
     def sync(self):
         p=self.pick_page()
         if p:
-            matches=max((self.section_matches(f) for f in p.frames),default=0)
-            self.emit('status',f'Aba: {p.url} | {len(p.frames)} frame(s) | {matches}/8 seções identificadas',url=p.url)
+            self.dismiss_optional_popups(p)
+            stage,note=self.portal_status(p)
+            self.emit('status',f'{note} | {len(p.frames)} frame(s)',url=p.url,stage=stage)
         else:self.emit('error','Nenhuma aba da plataforma encontrada. Abra uma aula no navegador.')
         return p
 
@@ -344,8 +423,10 @@ class Worker:
     def run_task(self,mode,course,subject,expand):
         p=self.sync()
         if p is None:return
-        if '/log_in/' in urlsplit(p.url).path:
-            self.emit('error','A aba selecionada é a tela de login. Entre na plataforma antes de coletar.');return {'status':'login_required','count':0,'pending':8}
+        stage,note=self.portal_status(p)
+        if stage != 'lesson' and not (mode=='Tela atual' and stage=='unknown'):
+            self.emit('error',note)
+            return {'status':'navigation_required','count':0,'pending':8}
         folder=self.output/'coletas'/slug(course)/slug(subject)/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
         (folder/'capturas').mkdir(parents=True,exist_ok=True)
         (folder/'paginas').mkdir(parents=True,exist_ok=True)
