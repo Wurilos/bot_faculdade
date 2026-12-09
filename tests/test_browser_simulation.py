@@ -11,7 +11,7 @@ class SimulatedLessonBrowser(unittest.TestCase):
     def setUpClass(cls):
         cls.playwright=sync_playwright().start()
         try:
-            cls.browser=cls.playwright.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            cls.browser=cls.playwright.chromium.launch(headless=True,args=['--no-sandbox'])
         except Exception as exc:
             cls.playwright.stop()
             raise unittest.SkipTest(f'Chromium indisponível: {exc}')
