@@ -28,3 +28,6 @@ indice.html
 pendencias.txt
 resumo_preliminar.md
 *.log
+
+# Persistent local database and private runtime data
+webdata/
