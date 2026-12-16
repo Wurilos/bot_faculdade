@@ -88,3 +88,17 @@ Nova página **Biblioteca de estudos** com navegação:
 - Teste com Chromium: `tests/test_library_browser.py`; suíte completa: 28 testes aprovados.
 
 A biblioteca web não comprova, por si, que a coleta autenticada da Estude Sem Fronteiras está homologada.
+
+
+## Sincronização do coletor Windows com a biblioteca — v4.6
+
+1. Atualize o repositório no Windows e abra o NEXO Acadêmico.
+2. Mantenha o túnel SSH descrito acima aberto (ou use o futuro domínio HTTPS).
+3. Abra **Biblioteca na VPS**. Informe o endereço, usuário e senha do NEXO Web; estes não são os dados da faculdade. A senha permanece somente em memória nesta sessão. Clique em **Testar conexão** e ative a sincronização após cada coleta.
+4. Em **Coleta de aulas**, selecione o curso, a disciplina e o título correto da aula; autentique-se com o portal manualmente. Na fila, o título vem do link explicitamente selecionado.
+5. A aula coletada (inclusive coleta parcial com texto válido) é automaticamente enviada à biblioteca. O painel guarda um material e um resumo por aula, mesclando novas seções e mantendo os identificadores quando o mesmo conteúdo é reenviado.
+6. Se a conexão falhar, os arquivos locais permanecem intactos. Clique em **Sincronizar coletas locais** para tentar novamente. O arquivo `sincronizacao.json` registra o identificador recebido, sem credenciais.
+
+O envio inclui apenas curso, disciplina, título, nomes das seções e textos aceitos na coleta. Não inclui URL do portal, cookies, códigos de WhatsApp, capturas, imagens, links, perfil Chromium, tokens acadêmicos ou diagnóstico. O resumo é extrativo e produzido automaticamente no servidor privado; as seções disponíveis são declaradas no resumo. Nenhum progresso oficial ou avaliação é alterado. A versão nova reconhece o título e as seções válidas no manifesto. Coletas antigas sem esses dados podem continuar sendo importadas manualmente, e não são classificadas por adivinhação.
+
+API autenticada: `GET /api/sync-status`, `POST /api/sync-lesson`. A conexão é HTTPS ou loopback por túnel SSH; redirecionamentos e proxies herdados são recusados. A VPS não precisa receber a sessão do portal e a porta 18095 permanece privada. A homologação com conteúdo real depende de sua sessão autenticada no Windows.

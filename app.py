@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 import customtkinter as ctk
 from engine import Worker, HOME
+from sync_client import DEFAULT_URL, endpoint, request as library_request, sync_collection
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / 'dados'
@@ -24,7 +25,7 @@ ctk.set_default_color_theme('blue')
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title('NEXO Acadêmico v4.3 • Central de estudos')
+        self.title('NEXO Acadêmico v4.6 • Central de estudos')
         self.geometry('1200x790'); self.minsize(990,690); self.configure(fg_color=BG)
         self.commands=queue.Queue(); self.events=queue.Queue()
         self.worker=Worker(self.commands,self.events,OUTPUT)
@@ -36,6 +37,13 @@ class App(ctk.CTk):
         self.subject=ctk.StringVar(value=COURSES['Engenharia de Software'][0])
         self.mode=ctk.StringVar(value='Aula completa (8 seções)')
         self.expand=ctk.BooleanVar(value=True)
+        self.lesson_title=ctk.StringVar(value='')
+        self.sync_url=ctk.StringVar(value=DEFAULT_URL)
+        self.sync_user=ctk.StringVar(value='admin')
+        self.sync_password=ctk.StringVar(value='')
+        self.sync_enabled=ctk.BooleanVar(value=False)
+        self.sync_queue=queue.Queue()
+        threading.Thread(target=self.library_worker,daemon=True).start()
         self.create_ui()
         self.show_page('Visão geral')
         self.after(150,self.poll_events)
@@ -60,7 +68,7 @@ class App(ctk.CTk):
         self.label(self.side,'ACADÊMICO  /  WINDOWS',size=10,color=TEAL,weight='bold').pack(anchor='w',padx=25,pady=(0,33))
         self.label(self.side,'MENU PRINCIPAL',size=10,color=MUTED,weight='bold').pack(anchor='w',padx=25,pady=(0,12))
         self.nav={}
-        for name,icon in [('Visão geral','▦'),('Coleta de aulas','▤'),('Catálogo de aulas','◫'),('Arquivos e resumos','▧'),('Monitor da execução','◉')]:
+        for name,icon in [('Visão geral','▦'),('Coleta de aulas','▤'),('Catálogo de aulas','◫'),('Arquivos e resumos','▧'),('Biblioteca na VPS','⇄'),('Monitor da execução','◉')]:
             btn=ctk.CTkButton(self.side,text=f'{icon}  {name}',anchor='w',height=44,corner_radius=9,
                 font=ctk.CTkFont(size=13),command=lambda n=name:self.show_page(n))
             btn.pack(fill='x',padx=13,pady=3)
@@ -73,7 +81,7 @@ class App(ctk.CTk):
         for n in self.nav:
             frame=ctk.CTkScrollableFrame(self.host,fg_color=BG,corner_radius=0)
             self.pages[n]=frame
-        self.build_overview();self.build_collection();self.build_catalog();self.build_files();self.build_monitor()
+        self.build_overview();self.build_collection();self.build_catalog();self.build_files();self.build_library_sync();self.build_monitor()
         self.load_catalog()
 
     def show_page(self,name):
@@ -119,8 +127,12 @@ class App(ctk.CTk):
         self.label(grid,'DISCIPLINA',size=11,color=MUTED).grid(row=0,column=1,sticky='w',padx=(12,0))
         self.course_menu=ctk.CTkOptionMenu(grid,values=list(COURSES),variable=self.course,command=self.change_course,fg_color=PANEL2,button_color='#28476A',height=42)
         self.course_menu.grid(row=1,column=0,sticky='ew',pady=(7,15))
-        self.subject_menu=ctk.CTkOptionMenu(grid,values=COURSES[self.course.get()],variable=self.subject,fg_color=PANEL2,button_color='#28476A',height=42)
+        self.subject_menu=ctk.CTkOptionMenu(grid,values=COURSES[self.course.get()],variable=self.subject,command=self.change_subject,fg_color=PANEL2,button_color='#28476A',height=42)
         self.subject_menu.grid(row=1,column=1,sticky='ew',padx=(12,0),pady=(7,15))
+        self.subject_entry=ctk.CTkEntry(grid,textvariable=self.subject,placeholder_text='Nome da disciplina',height=42)
+        self.label(grid,'TÍTULO DA AULA (COLETA INDIVIDUAL)',size=11,color=MUTED).grid(row=4,column=0,columnspan=2,sticky='w')
+        self.lesson_combo=ctk.CTkComboBox(grid,variable=self.lesson_title,values=self.lesson_options(),height=42,fg_color=PANEL2)
+        self.lesson_combo.grid(row=5,column=0,columnspan=2,sticky='ew',pady=(5,12))
         self.label(grid,'TAREFA',size=11,color=MUTED).grid(row=2,column=0,sticky='w')
         ctk.CTkOptionMenu(grid,values=['Aula completa (8 seções)','Tela atual'],variable=self.mode,fg_color=PANEL2,button_color='#28476A',height=42).grid(row=3,column=0,sticky='ew',pady=(7,12))
         ctk.CTkCheckBox(grid,text='Abrir conteúdo expansível',variable=self.expand,fg_color=TEAL,text_color=TEXT).grid(row=3,column=1,padx=15,sticky='w')
@@ -232,6 +244,8 @@ class App(ctk.CTk):
         self.batch_items=[];self.render_batch()
 
     def start_batch(self):
+        if not self.subject.get().strip():
+            self.append('Informe o nome da disciplina antes de coletar a fila.');return
         if self.collecting or not self.batch_items:
             self.append('Há uma coleta em andamento ou a fila está vazia.');return
         self.collecting=True;self.worker.stopped=False
@@ -267,6 +281,67 @@ class App(ctk.CTk):
         self.folder_options={};self.selected_folder=None
         self.label(root,'Os resumos da coleta são extrativos. Não substituem a verificação de imagens e materiais de aula.',size=12,color=MUTED,wraplength=790,justify='left').pack(anchor='w',pady=8)
 
+    def build_library_sync(self):
+        root=self.pages['Biblioteca na VPS']
+        self.heading(root,'Biblioteca na VPS','Envie o texto das aulas e os resumos para a biblioteca privada. Nenhum cookie, captura, senha acadêmica ou arquivo de sessão será transferido.')
+        p=self.panel(root);p.pack(fill='x',pady=(0,16))
+        grid=ctk.CTkFrame(p,fg_color='transparent');grid.pack(fill='x',padx=20,pady=20)
+        grid.grid_columnconfigure(0,weight=1)
+        for idx,(label,var,masked) in enumerate((('ENDEREÇO DA BIBLIOTECA',self.sync_url,False),('USUÁRIO NEXO WEB',self.sync_user,False),('SENHA NEXO WEB (somente nesta sessão)',self.sync_password,True))):
+            self.label(grid,label,size=11,color=MUTED).grid(row=2*idx,column=0,sticky='w')
+            ctk.CTkEntry(grid,textvariable=var,show='*' if masked else '',height=40).grid(row=2*idx+1,column=0,sticky='ew',pady=(5,12))
+        ctk.CTkCheckBox(grid,text='Sincronizar automaticamente após cada coleta',variable=self.sync_enabled,fg_color=TEAL).grid(row=6,column=0,sticky='w',pady=10)
+        row=ctk.CTkFrame(p,fg_color='transparent');row.pack(anchor='w',padx=20,pady=(0,15))
+        ctk.CTkButton(row,text='Testar conexão',command=self.test_library,fg_color=BLUE,height=38).pack(side='left',padx=(0,8))
+        ctk.CTkButton(row,text='Sincronizar coletas locais',command=self.sync_existing,fg_color=TEAL,text_color='#082827',height=38).pack(side='left')
+        self.sync_status=self.label(p,'Aguardando configuração. A senha da biblioteca não será salva em arquivo.',color=MUTED,wraplength=760,justify='left')
+        self.sync_status.pack(anchor='w',padx=20,pady=(0,20))
+        self.label(root,'Sem domínio: mantenha aberto o túnel SSH para 127.0.0.1:18095. Com domínio, use HTTPS. As coletas ficam salvas localmente mesmo quando a VPS estiver inacessível.',size=12,color=MUTED,wraplength=790,justify='left').pack(anchor='w',pady=8)
+
+    def library_config(self):
+        return {"url":endpoint(self.sync_url.get()),"user":self.sync_user.get(),"password":self.sync_password.get()}
+
+    def enqueue_library(self,action,folders=None):
+        try:
+            config=self.library_config()
+            if not config['user'].strip() or not config['password']:
+                raise ValueError('Informe usuário e senha da biblioteca NEXO Web.')
+        except ValueError as exc:
+            self.sync_status.configure(text=str(exc),text_color=AMBER);self.append(str(exc));return
+        self.sync_status.configure(text='Sincronização enfileirada…',text_color=TEAL)
+        self.sync_queue.put((action,config,list(folders or [])))
+
+    def test_library(self):
+        self.enqueue_library('test')
+
+    def sync_existing(self):
+        if not self.collection_folders():
+            self.sync_status.configure(text='Nenhuma coleta local encontrada.',text_color=AMBER);return
+        self.enqueue_library('sync',self.collection_folders())
+
+    def library_worker(self):
+        while True:
+            action,config,folders=self.sync_queue.get()
+            if action=='exit':break
+            try:
+                if action=='test':
+                    result=library_request(config,'/api/sync-status')
+                    if result.get('protocol')!=1:raise ValueError('Versão incompatível da biblioteca.')
+                    self.events.put({'kind':'sync_ok','message':'Biblioteca conectada e autenticada.'})
+                else:
+                    ok=0;failed=0
+                    # One failure never discards a local collection; later retries are idempotent.
+                    for folder in folders:
+                        try:
+                            result=sync_collection(config,folder);ok+=1
+                            self.events.put({'kind':'sync_ok','message':f"Resumo salvo na VPS (ID {result['summary_id']}; {result['sections_saved']} seções)."})
+                        except Exception as exc:
+                            failed+=1
+                            self.events.put({'kind':'sync_error','message':f'Coleta local preservada: {str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__}.'})
+                    self.events.put({'kind':'sync_error' if failed else 'sync_ok','message':f'Biblioteca: {ok} sincronizada(s), {failed} pendente(s).'})
+            except Exception as exc:
+                self.events.put({'kind':'sync_error','message':str(exc)[:180] if isinstance(exc,ValueError) else 'Falha de conexão à biblioteca.'})
+
     def build_monitor(self):
         root=self.pages['Monitor da execução']
         self.heading(root,'Monitor da execução','Histórico de eventos desta sessão e progresso da coleta atual.')
@@ -282,9 +357,27 @@ class App(ctk.CTk):
 
     def change_course(self,value):
         options=COURSES.get(value,[])
-        if not options:options=['Disciplina não mapeada']
-        self.subject_menu.configure(values=options)
-        self.subject.set(options[0])
+        if options:
+            self.subject_entry.grid_remove()
+            self.subject_menu.grid()
+            self.subject_menu.configure(values=options)
+            self.subject.set(options[0])
+        else:
+            self.subject_menu.grid_remove()
+            self.subject.set('')
+            self.subject_entry.grid(row=1,column=1,sticky='ew',padx=(12,0),pady=(7,15))
+        self.change_subject(self.subject.get())
+
+    def lesson_options(self):
+        try:
+            catalog=json.loads((ROOT/'web'/'syllabus.json').read_text(encoding='utf-8'))
+            subject=next((d for d in catalog.get(self.course.get(),[]) if d['name'].casefold()==self.subject.get().casefold()),None)
+            return subject['lessons'] if subject else ['']
+        except (OSError,ValueError,KeyError,TypeError):return ['']
+
+    def change_subject(self,value):
+        self.lesson_title.set('')
+        self.lesson_combo.configure(values=self.lesson_options())
 
     def enqueue(self,action):
         self.commands.put({'action':action})
@@ -292,11 +385,14 @@ class App(ctk.CTk):
 
     def collect(self):
         if self.collecting:return
+        if not self.subject.get().strip() or not self.lesson_title.get().strip():
+            self.status.configure(text='Informe a disciplina e selecione ou digite o título da aula.',text_color=AMBER)
+            return
         self.collecting=True;self.worker.stopped=False
         self.progress.set(0);self.go.configure(state='disabled');self.stop_btn.configure(state='normal')
         self.status.configure(text='Iniciando coleta...',text_color=TEAL)
         self.commands.put({'action':'collect','mode':'Tela atual' if self.mode.get()=='Tela atual' else 'Aula completa',
-                           'course':self.course.get(),'subject':self.subject.get(), 'expand':self.expand.get()})
+                           'course':self.course.get(),'subject':self.subject.get(), 'expand':self.expand.get(),'lesson_title':self.lesson_title.get().strip()})
         self.append(f'Coleta solicitada: {self.course.get()} / {self.subject.get()}')
 
     def stop_collect(self):
@@ -321,6 +417,10 @@ class App(ctk.CTk):
                 if kind in ('status','error','done','partial','failed','ai_done'):
                     self.monitor_status.configure(text=message,text_color=AMBER if kind in ('error','failed','partial') else TEAL)
                     self.status.configure(text=message,text_color=AMBER if kind in ('error','failed','partial') else TEAL)
+                if kind in ('sync_ok','sync_error'):
+                    self.sync_status.configure(text=message,text_color=AMBER if kind=='sync_error' else TEAL)
+                if kind in ('done','partial') and evt.get('count',0)>0 and evt.get('folder') and self.sync_enabled.get():
+                    self.enqueue_library('sync',[Path(evt['folder'])])
                 if kind=='catalog':self.apply_catalog(evt.get('entries',[]))
                 if kind=='progress' and not getattr(self,'batch_running',False):self.progress.set(max(0,min(1,evt.get('value',0))))
                 if kind=='batch_progress':
@@ -373,7 +473,7 @@ class App(ctk.CTk):
     def select_folder(self,name):
         self.selected_folder=self.folder_options.get(name)
         if self.selected_folder:
-            available=[x for x in ('indice.html','resumo_preliminar.md','resumo_ia.md','pendencias.txt','diagnostico.json','manifesto.json') if (self.selected_folder/x).exists()]
+            available=[x for x in ('indice.html','resumo_preliminar.md','resumo_ia.md','pendencias.txt','diagnostico.json','manifesto.json','sincronizacao.json') if (self.selected_folder/x).exists()]
             self.file_description.configure(text=f'Arquivos: {", ".join(available) if available else "Nenhum relatório gerado"}')
 
     def open_path(self,path):
@@ -405,6 +505,7 @@ class App(ctk.CTk):
     def close(self):
         self.worker.stopped=True
         self.commands.put({'action':'exit'})
+        self.sync_queue.put(('exit',{},[]))
         self.destroy()
 
 if __name__=='__main__':

@@ -514,7 +514,7 @@ class Worker:
         self.emit('log',f'{label}: {len(rec["texto"])} caracteres, {len(frame_urls)} frames lidos.')
         return rec
 
-    def run_task(self,mode,course,subject,expand):
+    def run_task(self,mode,course,subject,expand,lesson_title=""):
         p=self.sync()
         if p is None:return
         selected_reader=urlsplit(p.url).path if urlsplit(p.url).hostname==SAGAH_HOST else None
@@ -527,12 +527,13 @@ class Worker:
         (folder/'capturas').mkdir(parents=True,exist_ok=True)
         (folder/'paginas').mkdir(parents=True,exist_ok=True)
         report=self.save_diagnostics(folder)
-        records=[];pending=[];fingerprints=set();baseline=self.content_fingerprint({'texto':self.extract_frames(p)[0]['text']})
+        records=[];pending=[];fingerprints=set();accepted_files=[];baseline=self.content_fingerprint({'texto':self.extract_frames(p)[0]['text']})
         try:
             if mode=='Tela atual':
                 if expand:self.expand_safe(p)
                 rec=self.capture(p,folder,'Tela atual',1)
-                if self.useful_content(rec):records.append(rec)
+                if self.useful_content(rec):
+                    records.append(rec);accepted_files.append(f'01_{slug("Tela atual")}.json')
                 else:pending.append('Página atual sem texto suficiente para resumo; confira a captura.')
             else:
                 score=max((self.section_matches(f) for f in p.frames),default=0)
@@ -563,7 +564,7 @@ class Worker:
                             elif fingerprint in fingerprints:
                                 pending.append(f'{name}: conteúdo duplicado de outra seção; confira se a navegação funcionou.')
                             else:
-                                fingerprints.add(fingerprint);records.append(rec)
+                                fingerprints.add(fingerprint);records.append(rec);accepted_files.append(f'{idx:02d}_{slug(name)}.json')
                         self.emit('progress',f'{idx}/8 seções examinadas',value=idx/8)
         except Exception as e:
             pending.append(f'Erro inesperado durante coleta: {type(e).__name__}: {e}')
@@ -578,7 +579,7 @@ class Worker:
             markup.append(f'<section><h2>{html.escape(r["secao"])}</h2>{link}<pre>{html.escape(r["texto"])}</pre></section>')
         markup.append('</html>')
         (folder/'indice.html').write_text('\n'.join(markup),encoding='utf-8')
-        (folder/'manifesto.json').write_text(json.dumps({'curso':course,'disciplina':subject,'modo':mode,'capturadas':len(records),'pendencias':pending,'iniciado_em':datetime.now().isoformat(timespec='seconds')},ensure_ascii=False,indent=2),encoding='utf-8')
+        (folder/'manifesto.json').write_text(json.dumps({'curso':course,'disciplina':subject,'aula':lesson_title.strip(),'registros':accepted_files,'modo':mode,'capturadas':len(records),'pendencias':pending,'iniciado_em':datetime.now().isoformat(timespec='seconds')},ensure_ascii=False,indent=2),encoding='utf-8')
         with (self.output/'historico.jsonl').open('a',encoding='utf-8') as history:
             history.write(json.dumps({'at':datetime.now().isoformat(timespec='seconds'),'curso':course,'disciplina':subject,'capturadas':len(records),'pendencias':len(pending),'pasta':str(folder.relative_to(self.output))},ensure_ascii=False)+'\n')
         # Sucesso parcial ou falha são tratados como tal, nunca barra de progresso cheia para zero coleta.
@@ -631,7 +632,7 @@ class Worker:
                     self.emit('error','Sessão expirou ou voltou ao login. Fila interrompida.')
                 else:
                     try:
-                        result=self.run_task('Aula completa',course,subject+' - '+item['title'],expand)
+                        result=self.run_task('Aula completa',course,subject,expand,lesson_title=item['title'])
                         if not result: result={'status':'failed','count':0,'pending':8}
                         outcome={'title':item['title'],'status':result['status'],
                                  'captured':result['count'],'pending':result['pending']}
@@ -691,7 +692,7 @@ class Worker:
                         elif cmd['action']=='navigate':self.navigate(cmd['url'])
                         elif cmd['action']=='collect':
                             self.stopped=False
-                            self.run_task(cmd['mode'],cmd['course'],cmd['subject'],cmd['expand'])
+                            self.run_task(cmd['mode'],cmd['course'],cmd['subject'],cmd['expand'],cmd.get('lesson_title',''))
                         elif cmd['action']=='stop':self.stopped=True
                         elif cmd['action']=='batch':
                             self.stopped=False
@@ -700,3 +701,4 @@ class Worker:
                     except Exception as e:self.emit('error',f'{type(e).__name__}: {e}')
                 if self.browser:self.browser.close()
         except Exception as e:self.emit('error',f'Falha no navegador: {e}')
+

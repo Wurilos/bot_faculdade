@@ -19,6 +19,7 @@ with connect() as db:
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS lesson_progress(course TEXT NOT NULL, subject TEXT NOT NULL, lesson INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, changed TEXT NOT NULL, PRIMARY KEY(course,subject,lesson))")
  db.execute("CREATE TABLE IF NOT EXISTS imports(fingerprint TEXT PRIMARY KEY, material_id INTEGER NOT NULL, imported_at TEXT NOT NULL)")
+ db.execute("CREATE TABLE IF NOT EXISTS synced_lessons(lesson_key TEXT PRIMARY KEY, material_id INTEGER NOT NULL, summary_id INTEGER NOT NULL, sections TEXT NOT NULL)")
  columns={row["name"] for row in db.execute("PRAGMA table_info(materials)")}
  if "subject" not in columns:db.execute("ALTER TABLE materials ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
  if "lesson_title" not in columns:db.execute("ALTER TABLE materials ADD COLUMN lesson_title TEXT NOT NULL DEFAULT ''")
@@ -70,6 +71,63 @@ def summarize(source):
   if len(result)==12:break
  return "# Resumo extrativo preliminar\n\n"+"\n\n".join("- "+item for item in result)+"\n\n> Confira os trechos no material original. Não houve análise de IA.\n"
 
+SYNC_SECTIONS=("Apresentação","Desafio","Infográfico","Conteúdo do Livro","Dica do Professor","Exercícios","Na prática","Saiba mais","Tela atual")
+
+def sync_lesson(payload):
+ """Atomically merge one lesson's collected sections and persist its study summary."""
+ course=payload.get("course")
+ subject=payload.get("subject")
+ lesson=payload.get("lesson_title")
+ sections=payload.get("sections")
+ if course not in COURSES or not isinstance(subject,str) or not isinstance(lesson,str):
+  raise ValueError("Curso, disciplina ou aula inválidos")
+ subject=subject.strip();lesson=lesson.strip()
+ if not 1<=len(subject)<=180 or not 1<=len(lesson)<=180 or subject.casefold() in ("não classificados","disciplina não mapeada"):
+  raise ValueError("Identifique a disciplina e a aula")
+ known=syllabus().get(course,[])
+ if known:
+  match=next((x["name"] for x in known if x["name"].casefold()==subject.casefold()),None)
+  if not match:raise ValueError("Disciplina não cadastrada para este curso")
+  subject=match
+ if not isinstance(sections,list) or not 1<=len(sections)<=9:
+  raise ValueError("Informe as seções coletadas")
+ incoming={}
+ for entry in sections:
+  if not isinstance(entry,dict) or set(entry)!={"section","text"}:raise ValueError("Registro inválido")
+  name=entry["section"];body=entry["text"]
+  if name not in SYNC_SECTIONS or not isinstance(body,str) or not 90<=len(body.strip())<=160000 or name in incoming:
+   raise ValueError("Seção ou texto inválido")
+  incoming[name]=body.strip()
+ key=hashlib.sha256(json.dumps([course,subject.casefold(),lesson.casefold()],ensure_ascii=False).encode()).hexdigest()
+ at=datetime.now(timezone.utc).isoformat()
+ with connect() as db:
+  db.execute("BEGIN IMMEDIATE")
+  old=db.execute("SELECT * FROM synced_lessons WHERE lesson_key=?",(key,)).fetchone()
+  merged=json.loads(old["sections"]) if old else {}
+  merged.update(incoming)
+  order=[name for name in SYNC_SECTIONS if name in merged]
+  complete=all(name in merged for name in SYNC_SECTIONS[:-1])
+  content="\n\n".join("## "+name+"\n\n"+merged[name] for name in order)
+  summary=["# "+lesson,"","Resumo extrativo de estudo — "+str(sum(name in merged for name in SYNC_SECTIONS[:-1]))+"/8 seções da aula coletadas. Não equivale à conclusão oficial no portal."]
+  for name in order:
+   summary.extend(["","## "+name,""])
+   parts=[x.strip() for x in re.split(r"(?<=[.!?])\s+|\n+",merged[name]) if len(x.strip())>=35]
+   if not parts:parts=[merged[name]]
+   summary.extend("- "+x[:600] for x in list(dict.fromkeys(parts))[:4])
+  summary.extend(["","> Confira os materiais originais; imagens e vídeos não foram transferidos. Resumo extrativo, sem IA."])
+  result="\n".join(summary)
+  if old:
+   mid=old["material_id"];sid=old["summary_id"]
+   db.execute("UPDATE materials SET content=?,subject=?,lesson_title=?,title=? WHERE id=?",(content,subject,lesson,lesson,mid))
+   db.execute("UPDATE summaries SET text=? WHERE id=?",(result,sid))
+   db.execute("UPDATE synced_lessons SET sections=? WHERE lesson_key=?",(json.dumps(merged,ensure_ascii=False),key))
+  else:
+   mid=db.execute("INSERT INTO materials(course,title,content,created,subject,lesson_title) VALUES(?,?,?,?,?,?)",(course,lesson,content,at,subject,lesson)).lastrowid
+   job=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,subject,"Gerar resumo","concluído",at)).lastrowid
+   sid=db.execute("INSERT INTO summaries(material_id,job_id,text,created) VALUES(?,?,?,?)",(mid,job,result,at)).lastrowid
+   db.execute("INSERT INTO synced_lessons(lesson_key,material_id,summary_id,sections) VALUES(?,?,?,?)",(key,mid,sid,json.dumps(merged,ensure_ascii=False)))
+ return {"material_id":mid,"summary_id":sid,"sections_saved":len(order),"complete":complete,"updated":bool(old)}
+
 def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
 class Web(BaseHTTPRequestHandler):
@@ -97,12 +155,13 @@ class Web(BaseHTTPRequestHandler):
   if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/library.js":return self.respond(200,(Path(__file__).parent/"library.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
+  if path=="/api/sync-status":return self.js(200,{"status":"ok","protocol":1})
   if path=="/api/library":return self.js(200,study_library())
   if path=="/api/syllabus":
    return self.js(200,syllabus())
   if path=="/api/progress":
    return self.js(200,read("SELECT course,subject,lesson,done,changed FROM lesson_progress"))
-  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Resumos locais disponíveis; coleta do portal desativada"})
+  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Biblioteca recebe coletas do Windows; sessão do portal permanece no computador"})
   if path.startswith("/api/material/"):
    try: mid=int(path.rsplit("/",1)[1])
    except ValueError:return self.js(400,{"error":"ID inválido"})
@@ -117,16 +176,19 @@ class Web(BaseHTTPRequestHandler):
  def do_POST(self):
   if not self.guard():return
   path=urlparse(self.path).path
-  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta"):return self.js(404,{"error":"Não encontrado"})
+  if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta","/api/sync-lesson"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
   if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
   try:
    n=int(self.headers.get("Content-Length","0"))
-   limit=1100000 if path=="/api/import" else 150000 if path=="/api/materials" else 4096
+   limit=4000000 if path=="/api/sync-lesson" else 1100000 if path=="/api/import" else 150000 if path=="/api/materials" else 4096
    if not 1<=n<=limit:return self.js(413,{"error":"Tamanho inválido"})
    o=json.loads(self.rfile.read(n))
    if not isinstance(o,dict):return self.js(400,{"error":"JSON inválido"})
    course=o.get("course")
+   if path=="/api/sync-lesson":
+    try:return self.js(200,sync_lesson(o))
+    except ValueError as ex:return self.js(400,{"error":str(ex)})
    if path=="/api/material-meta":
     mid=o.get("material_id");subject=o.get("subject");lesson_title=o.get("lesson_title","")
     if type(mid) is not int or not isinstance(subject,str) or not isinstance(lesson_title,str) or len(lesson_title)>180:
@@ -218,3 +280,4 @@ class Web(BaseHTTPRequestHandler):
    return self.js(400,{"error":"JSON inválido"})
 if __name__=="__main__":
  ThreadingHTTPServer((os.environ.get("NEXO_WEB_BIND","127.0.0.1"),int(os.environ.get("NEXO_WEB_PORT","18095"))),Web).serve_forever()
+

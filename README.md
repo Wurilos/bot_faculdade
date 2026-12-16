@@ -42,3 +42,7 @@ Veja `RELEASE_4_2.md` para o mecanismo de retomada, limitações e testes.
 ## Novidades da v4.3
 
 No Catálogo de aulas, clique **Mapear abas abertas**. O NEXO examina as abas já abertas da plataforma, coleta apenas os links visíveis e deduplica. Consulte `dados/catalogo_aulas.json` se encontrar um catálogo vazio. Consulte também `RELEASE_4_3.md`.
+
+## Biblioteca de estudos na VPS (v4.6)
+
+No aplicativo Windows, abra **Biblioteca na VPS**, configure o endereço privado (túnel SSH) ou domínio HTTPS e as credenciais do NEXO Web. Teste a conexão e habilite a sincronização automática. Cada aula é classificada pelo curso, disciplina e título selecionados e recebe um resumo extrativo persistente. Se estiver offline, a coleta permanece no computador; tente novamente pela mesma tela. Veja [WEB_DEPLOY.md](WEB_DEPLOY.md) para o túnel e a configuração. Login da faculdade e códigos de verificação continuam manuais.
