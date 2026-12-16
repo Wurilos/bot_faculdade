@@ -6,6 +6,7 @@ services:
     networks:
       kathur-proxy:
         aliases: [nexo-academico-web]
+      nexo-motor-net: {}
     ports:
       - "127.0.0.1:18095:18095"
     working_dir: /app
@@ -14,6 +15,8 @@ services:
       NEXO_DATA_DIR: /data
       NEXO_WEB_BIND: 0.0.0.0
       NEXO_WEB_PORT: "18095"
+      NEXO_MOTOR_URL: http://nexo-academico-motor:18096
+      NEXO_MOTOR_TOKEN: ${NEXO_MOTOR_TOKEN:?Defina a chave interna do motor}
       NEXO_WEB_USER: ${NEXO_WEB_USER:-admin}
       NEXO_WEB_PASSWORD: ${NEXO_WEB_PASSWORD:?Defina senha no arquivo .env}
     volumes:
@@ -28,7 +31,39 @@ services:
       - no-new-privileges:true
     mem_limit: 256m
 
+  nexo-motor:
+    image: kathur/nexo-academico-motor:queue-v1
+    build:
+      context: .
+      dockerfile: Dockerfile.motor
+    container_name: nexo-academico-motor
+    restart: unless-stopped
+    networks:
+      nexo-motor-net:
+        aliases: [nexo-academico-motor]
+    environment:
+      NEXO_MOTOR_TOKEN: ${NEXO_MOTOR_TOKEN:?Defina a chave interna do motor}
+      NEXO_MOTOR_DATA: /motor-data
+    volumes:
+      - ./motor.py:/app/motor.py:ro
+      - ./engine.py:/app/engine.py:ro
+      - ./sync_client.py:/app/sync_client.py:ro
+      - nexo_motor_data:/motor-data
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    shm_size: 256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1200m
+
+volumes:
+  nexo_motor_data:
+
 networks:
+  nexo-motor-net:
   kathur-proxy:
     external: true
     name: kathur-proxy

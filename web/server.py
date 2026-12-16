@@ -4,11 +4,16 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime,timezone
 from urllib.parse import urlparse, parse_qs
+from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
 ROOT=Path(os.environ.get("NEXO_DATA_DIR","/data"));ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"nexo.db"
 USERNAME=os.environ.get("NEXO_WEB_USER","admin")
 PASSWORD=os.environ.get("NEXO_WEB_PASSWORD","")
 if len(PASSWORD)<20:raise RuntimeError("NEXO_WEB_PASSWORD requer 20 caracteres ou mais")
+MOTOR_URL=os.environ.get("NEXO_MOTOR_URL","")
+MOTOR_TOKEN=os.environ.get("NEXO_MOTOR_TOKEN","")
+motor_job_lock=threading.Lock()
 SESSION_COOKIE="__Host-nexo_session"
 SESSION_TTL=12*60*60
 LOGIN_WINDOW=60
@@ -25,6 +30,10 @@ with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS web_account(id INTEGER PRIMARY KEY CHECK(id=1), email TEXT NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL)")
  db.execute("CREATE TABLE IF NOT EXISTS account_setup(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
  db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, course TEXT, subject TEXT, kind TEXT, status TEXT, created TEXT)")
+ job_cols={row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+ if "detail" not in job_cols:db.execute("ALTER TABLE jobs ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
+ if "summary_id" not in job_cols:db.execute("ALTER TABLE jobs ADD COLUMN summary_id INTEGER")
+ db.execute("UPDATE jobs SET status='aguardando portal',detail='Abra o portal no NEXO, autentique-se e expanda a disciplina.' WHERE kind='Coletar aula' AND status IN ('aguardando motor','coletando','preparando coleta')")
  db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS summaries(id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL, job_id INTEGER NOT NULL, text TEXT NOT NULL, created TEXT)")
@@ -142,6 +151,71 @@ def sync_lesson(payload):
 
 def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
+def motor_call(path,payload=None,timeout=12):
+ if not MOTOR_URL or not MOTOR_TOKEN:raise ValueError("Motor da VPS não configurado.")
+ if path not in ("/state","/frame","/action","/collect"):raise ValueError("Comando inválido.")
+ class NoRedirect(HTTPRedirectHandler):
+  def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+ data=json.dumps(payload,ensure_ascii=False).encode() if payload is not None else None
+ req=Request(MOTOR_URL+path,data=data,headers={"Authorization":"Bearer "+MOTOR_TOKEN,"Content-Type":"application/json"})
+ try:
+  with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=timeout) as r:
+   body=r.read(8000001)
+   if len(body)>8000000:raise ValueError("Resposta excedeu o limite.")
+   return body if path=="/frame" else json.loads(body)
+ except HTTPError as e:
+  try:message=json.loads(e.read(4096)).get("error","Motor indisponível.")
+  except Exception:message="Motor indisponível."
+  raise ValueError(message) from None
+ except (URLError,OSError,TimeoutError):raise ValueError("Motor indisponível. Tente novamente.") from None
+
+def target_for(course,subject):
+ for discipline in syllabus().get(course,[]):
+  for idx,title in enumerate(discipline["lessons"],1):
+   expected=discipline["name"]+" — #"+str(idx)+" "+title
+   if subject.strip().casefold()==expected.casefold():
+    return {"course":course,"subject":discipline["name"],"lesson_title":title}
+ return None
+
+def update_job(job,status,detail,summary_id=None):
+ with connect() as db:
+  db.execute("UPDATE jobs SET status=?,detail=?,summary_id=COALESCE(?,summary_id) WHERE id=?",(status,detail,summary_id,job))
+
+def execute_job(job,target):
+ try:
+  result=motor_call("/collect",target,timeout=250)
+  status=result.get("status")
+  if status in ("done","partial"):
+   payload=result.get("payload")
+   if not isinstance(payload,dict) or any(payload.get(k)!=target[k] for k in target):raise ValueError("O motor não confirmou os dados da aula.")
+   stored=sync_lesson(payload)
+   complete=stored["complete"]
+   update_job(job,"concluído" if complete else "parcial",str(stored["sections_saved"])+"/8 seções salvas; resumo disponível na biblioteca.",stored["summary_id"])
+  elif status=="waiting":
+   update_job(job,"aguardando portal",str(result.get("message","Abra a aula e tente novamente."))[:420])
+  else:
+   update_job(job,"falha",str(result.get("message","Coleta não confirmada."))[:420])
+ except Exception as e:
+  update_job(job,"falha",str(e)[:420] if isinstance(e,ValueError) else "Não foi possível confirmar a coleta.")
+ finally:motor_job_lock.release()
+
+def start_job(job_id):
+ if type(job_id) is not int:return 400,{"error":"Tarefa inválida."}
+ with connect() as db:row=db.execute("SELECT * FROM jobs WHERE id=?",(job_id,)).fetchone()
+ if not row:return 404,{"error":"Tarefa inexistente."}
+ if row["kind"]!="Coletar aula" or row["status"]=="concluído":return 400,{"error":"Esta tarefa não exige nova coleta."}
+ target=target_for(row["course"],row["subject"])
+ if not target:return 400,{"error":"Selecione a aula exata na página Pós-graduações."}
+ if not MOTOR_URL:return 503,{"error":"Motor não configurado."}
+ if not motor_job_lock.acquire(blocking=False):return 409,{"error":"Outra coleta está em execução."}
+ try:
+  update_job(job_id,"coletando","Localizando a aula no portal.")
+  threading.Thread(target=execute_job,args=(job_id,target),daemon=True).start()
+ except Exception:
+  motor_job_lock.release()
+  return 503,{"error":"Não foi possível iniciar a coleta."}
+ return 202,{"status":"coletando","id":job_id}
+
 def active_account():
  with connect() as db:return db.execute("SELECT email,salt,password_hash FROM web_account WHERE id=1").fetchone()
 
@@ -267,7 +341,7 @@ class Web(BaseHTTPRequestHandler):
  def respond(self,code,content,ctype):
   self.send_response(code);self.send_header("Content-Type",ctype);self.send_header("Cache-Control","no-store")
   self.send_header("X-Frame-Options","DENY");self.send_header("X-Content-Type-Options","nosniff");self.send_header("Referrer-Policy","same-origin")
-  self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+  self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'")
   self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
  def js(self,code,value):self.respond(code,json.dumps(value,ensure_ascii=False).encode(),"application/json; charset=utf-8")
  def guard(self):
@@ -284,7 +358,14 @@ class Web(BaseHTTPRequestHandler):
   if path=="/":
    if not self.session_authorized():return self.redirect("/login")
    return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
+  if path in ("/api/motor/state","/api/motor/frame"):
+   if not self.session_authorized():return self.js(401,{"error":"Entre na conta para usar o portal."})
+   try:
+    if path.endswith("/frame"):return self.respond(200,motor_call("/frame",timeout=22),"image/jpeg")
+    return self.js(200,motor_call("/state"))
+   except ValueError as e:return self.js(503,{"online":False,"error":str(e)})
   if not self.guard():return
+  if path=="/motor.js":return self.respond(200,(Path(__file__).parent/"motor.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/library.js":return self.respond(200,(Path(__file__).parent/"library.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/api/sync-status":return self.js(200,{"status":"ok","protocol":1})
@@ -293,7 +374,7 @@ class Web(BaseHTTPRequestHandler):
    return self.js(200,syllabus())
   if path=="/api/progress":
    return self.js(200,read("SELECT course,subject,lesson,done,changed FROM lesson_progress"))
-  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Biblioteca recebe coletas do Windows; sessão do portal permanece no computador"})
+  if path=="/api/state":return self.js(200,{"courses":COURSES,"jobs":read("SELECT * FROM jobs ORDER BY id DESC LIMIT 100"),"materials":read("SELECT id,course,title,created FROM materials ORDER BY id DESC LIMIT 100"),"summaries":read("SELECT id,material_id,job_id,created FROM summaries ORDER BY id DESC LIMIT 100"),"worker":"Motor privado da VPS; use Portal da faculdade para autenticar e acompanhar a sessão."})
   if path.startswith("/api/material/"):
    try: mid=int(path.rsplit("/",1)[1])
    except ValueError:return self.js(400,{"error":"ID inválido"})
@@ -310,6 +391,20 @@ class Web(BaseHTTPRequestHandler):
   if path=="/login":return self.login()
   if path=="/configurar-acesso":return self.setup_account()
   if path=="/logout":return self.logout()
+  if path in ("/api/motor/action","/api/motor/run"):
+   if not self.session_authorized():return self.js(401,{"error":"Entre na conta."})
+   if not self.same_origin():return self.js(403,{"error":"Origem rejeitada."})
+   try:
+    n=int(self.headers.get("Content-Length","0"))
+    if not 1<=n<=8192 or self.headers.get_content_type()!="application/json":raise ValueError()
+    data=json.loads(self.rfile.read(n))
+    if not isinstance(data,dict):raise ValueError()
+   except (ValueError,TypeError,UnicodeError):return self.js(400,{"error":"Comando inválido."})
+   if path.endswith("/run"):
+    status,result=start_job(data.get("job_id"))
+    return self.js(status,result)
+   try:return self.js(200,motor_call("/action",data,timeout=50))
+   except ValueError as e:return self.js(503,{"error":str(e)})
   if not self.guard():return
   if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta","/api/sync-lesson"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
@@ -404,9 +499,12 @@ class Web(BaseHTTPRequestHandler):
     if type(mid) is not int:return self.js(400,{"error":"Selecione material para resumir"})
     with connect() as db:material=db.execute("SELECT id,course,content FROM materials WHERE id=?",(mid,)).fetchone()
     if not material or material["course"]!=course:return self.js(400,{"error":"Material não pertence ao curso"})
-   status="concluído" if kind=="Gerar resumo" else "aguardando motor"
+   status="concluído" if kind=="Gerar resumo" else "aguardando portal" if kind=="Coletar aula" else "revisão manual"
+   if kind=="Coletar aula" and not target_for(course,subject):
+    return self.js(400,{"error":"Selecione uma aula exata na página Pós-graduações para coletar."})
    with connect() as db:
-    item=db.execute("INSERT INTO jobs(course,subject,kind,status,created) VALUES(?,?,?,?,?)",(course,subject.strip(),kind,status,datetime.now(timezone.utc).isoformat())).lastrowid
+    detail="Abra o portal, autentique-se e expanda a disciplina. Depois execute esta tarefa." if kind=="Coletar aula" else ""
+    item=db.execute("INSERT INTO jobs(course,subject,kind,status,created,detail) VALUES(?,?,?,?,?,?)",(course,subject.strip(),kind,status,datetime.now(timezone.utc).isoformat(),detail)).lastrowid
     summary_id=None
     if material:
      summary_id=db.execute("INSERT INTO summaries(material_id,job_id,text,created) VALUES(?,?,?,?)",(material["id"],item,summarize(material["content"]),datetime.now(timezone.utc).isoformat())).lastrowid

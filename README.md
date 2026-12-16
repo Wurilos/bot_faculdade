@@ -55,3 +55,8 @@ Abra https://nexo.kathur.com.br e informe o usuário e a senha já configurados 
 ### Configuração privada de acesso
 
 O responsável pela VPS pode emitir um link de configuração de uso único com um token aleatório de 32 bytes, gravando somente seu SHA-256 e a expiração na tabela account_setup. Envie o token no fragmento de /configurar-acesso#TOKEN, nunca nos logs ou no Git. O formulário permite cadastrar e-mail e senha de no mínimo 12 caracteres; após o uso, a senha é armazenada com PBKDF2-HMAC-SHA256 e sal aleatório, os tokens e sessões antigos são invalidados e as credenciais anteriores deixam de funcionar. Use também o novo e-mail e senha no coletor Windows. Não há cadastro público nem envio automático de e-mail de recuperação.
+
+
+### Motor de coleta na VPS
+
+Em Portal da faculdade, abra o navegador privado, faça login e confirme o código do WhatsApp manualmente, abra a grade do curso e expanda a disciplina. Registre a aula pelo catálogo e execute a tarefa correspondente. O motor coleta apenas a aula identificada pelos links visíveis e salva o resumo na biblioteca; se a aula não puder ser identificada, a tarefa permanece aguardando portal. O navegador usa uma sessão dedicada na VPS, sem acesso público direto ao motor. Não há submissão de avaliações, tentativa de contornar CAPTCHA, nem conclusão oficial automatizada.

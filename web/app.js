@@ -8,6 +8,24 @@ window.fetch=async (...args)=>{
 const $=id=>document.getElementById(id);let state;let syllabus={};let progress=[];
 function table(head,rows){const t=document.createElement('table'),r=t.insertRow();head.forEach(h=>{let x=document.createElement('th');x.textContent=h;r.append(x)});rows.forEach(row=>{let tr=t.insertRow();row.forEach(v=>{let td=tr.insertCell();td.textContent=String(v??'')})});return t}
 function show(id,head,rows){$(id).replaceChildren(table(head,rows))}
+function renderJobs(jobs){
+ const t=table(['ID','Curso','Disciplina / aula','Tarefa','Estado','Ação'],[]);
+ for(const j of jobs){
+  const tr=t.insertRow();
+  [j.id,j.course,j.subject,j.kind].forEach(v=>{tr.insertCell().textContent=String(v)});
+  const status=tr.insertCell();const strong=document.createElement('strong');strong.textContent=j.status;status.append(strong);
+  if(j.detail){const detail=document.createElement('div');detail.className='jobs-detail';detail.textContent=j.detail;status.append(detail)}
+  const actions=tr.insertCell();actions.className='jobs-actions';
+  if(j.kind==='Coletar aula'&&j.status!=='concluído'){
+   const button=document.createElement('button');button.type='button';button.className='smallbtn';
+   button.textContent=j.status==='coletando'?'Coletando…':'Executar';button.disabled=j.status==='coletando';
+   button.onclick=()=>window.nexoRunJob(j.id);actions.append(button);
+   const portal=document.createElement('button');portal.type='button';portal.className='smallbtn';portal.textContent='Abrir portal';portal.onclick=()=>document.querySelector('[data-page="portal"]').click();actions.append(portal)
+  }
+  if(j.summary_id){const b=document.createElement('button');b.type='button';b.className='smallbtn';b.textContent='Ver biblioteca';b.onclick=()=>document.querySelector('[data-page="library"]').click();actions.append(b)}
+ }
+ $('jobslist').classList.add('jobs-table');$('jobslist').replaceChildren(t)
+}
 function renderSyllabus(){
  const root=$('syllabus-list');root.replaceChildren();
  for(const subject of (syllabus['Engenharia de Software']||[])){
@@ -50,9 +68,10 @@ function fillSubjectOptions(courseId,subjectId){
 async function refresh(){const r=await fetch('/api/state');if(!r.ok)throw Error('Falha de autenticação');state=await r.json();$('c').textContent=state.courses.length;$('j').textContent=state.jobs.length;$('m').textContent=state.materials.length;
 const courses=state.courses.map((c,i)=>[c,i===0?'9 disciplinas informadas':'Grade pendente']);show('overviewcourses',['Curso','Situação'],courses);show('courseslist',['Curso','Situação'],courses);
 const selected=$('course').value;$('course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('course').append(o)});if(state.courses.includes(selected))$('course').value=selected;const matSelected=$('material-course').value;$('material-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('material-course').append(o)});if(state.courses.includes(matSelected))$('material-course').value=matSelected;fillSubjectOptions('material-course','manual-subject');const importSelected=$('import-course').value;$('import-course').replaceChildren();state.courses.forEach(c=>{let o=document.createElement('option');o.value=c;o.textContent=c;$('import-course').append(o)});if(state.courses.includes(importSelected))$('import-course').value=importSelected;fillSubjectOptions('import-course','import-subject');const batchSelected=$('batch-course').value;$('batch-course').replaceChildren();state.courses.forEach(c=>{const opt=document.createElement('option');opt.value=c;opt.textContent=c;$('batch-course').append(opt)});if(state.courses.includes(batchSelected))$('batch-course').value=batchSelected;const sel=$('material-choice');const old=sel.value;sel.replaceChildren();let none=document.createElement('option');none.value='';none.textContent='Selecione um material';sel.append(none);state.materials.forEach(m=>{let o=document.createElement('option');o.value=m.id;o.textContent=m.title+' · '+m.course;sel.append(o)});sel.value=old;
-show('jobslist',['ID','Curso','Disciplina','Tarefa','Estado'],state.jobs.map(j=>[j.id,j.course,j.subject,j.kind,j.status]));show('fileslist',['ID','Curso','Material','Data'],state.materials.map(m=>[m.id,m.course,m.title,m.created]));show('summarieslist',['ID','Material','Data'],(state.summaries||[]).map(x=>[x.id,x.material_id,x.created]));$('worker').textContent='Motor: '+state.worker;}
+renderJobs(state.jobs);show('fileslist',['ID','Curso','Material','Data'],state.materials.map(m=>[m.id,m.course,m.title,m.created]));show('summarieslist',['ID','Material','Data'],(state.summaries||[]).map(x=>[x.id,x.material_id,x.created]));$('worker').textContent='Motor: '+state.worker;}
 document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.view').forEach(x=>x.classList.toggle('hidden',x.id!==b.dataset.page));$('title').textContent=b.textContent;});
-$('form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));if(obj.material_id)obj.material_id=Number(obj.material_id);const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('notice').textContent=r.ok?'Tarefa #'+data.id+' — '+data.status:data.error;await refresh()};
+document.querySelector('#form select[name="kind"]').addEventListener('change',e=>$('material-choice-wrap').classList.toggle('hidden',e.target.value!=='Gerar resumo'));
+$('form').onsubmit=async e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));if(obj.material_id)obj.material_id=Number(obj.material_id);const r=await fetch('/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});const data=await r.json();$('notice').textContent=r.ok?'Tarefa #'+data.id+' — '+data.status:data.error;await refresh();if(r.ok&&obj.kind==='Coletar aula'){try{const check=await fetch('/api/motor/state');const motor=await check.json();if(check.ok&&motor.opened&&!motor.busy&&['subjects','lesson'].includes(motor.stage))await window.nexoRunJob(data.id)}catch{}}};
 $('import-course').addEventListener('change',()=>fillSubjectOptions('import-course','import-subject'));
 $('material-course').addEventListener('change',()=>fillSubjectOptions('material-course','manual-subject'));
 $('import-form').onsubmit=async e=>{

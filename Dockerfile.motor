@@ -1,0 +1,6 @@
+FROM mcr.microsoft.com/playwright/python:v1.55.0-noble
+RUN pip install --no-cache-dir --disable-pip-version-check playwright==1.55.0 && mkdir -p /motor-data && chown pwuser:pwuser /motor-data
+WORKDIR /app
+USER pwuser
+ENV HOME=/motor-data PYTHONDONTWRITEBYTECODE=1
+CMD ["python","-u","motor.py"]
