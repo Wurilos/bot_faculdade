@@ -13,6 +13,8 @@ SESSION_COOKIE="__Host-nexo_session"
 SESSION_TTL=12*60*60
 LOGIN_WINDOW=60
 LOGIN_LIMIT=8
+PASSWORD_ROUNDS=600000
+password_slots=threading.BoundedSemaphore(2)
 login_lock=threading.Lock()
 login_attempts=[]
 COURSES=["Engenharia de Software","Ciência de Dados e Big Data Analytics","Inteligência Artificial na Prática","MBA em Social Media e Tráfego Pago"]
@@ -20,6 +22,8 @@ def connect():
  c=sqlite3.connect(DB,timeout=15);c.row_factory=sqlite3.Row;return c
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+ db.execute("CREATE TABLE IF NOT EXISTS web_account(id INTEGER PRIMARY KEY CHECK(id=1), email TEXT NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL)")
+ db.execute("CREATE TABLE IF NOT EXISTS account_setup(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
  db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, course TEXT, subject TEXT, kind TEXT, status TEXT, created TEXT)")
  db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
 with connect() as db:
@@ -138,6 +142,16 @@ def sync_lesson(payload):
 
 def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
+def active_account():
+ with connect() as db:return db.execute("SELECT email,salt,password_hash FROM web_account WHERE id=1").fetchone()
+
+def password_digest(password,salt):
+ return hashlib.pbkdf2_hmac("sha256",password.encode("utf-8"),bytes.fromhex(salt),PASSWORD_ROUNDS).hex()
+
+def session_digest(token,account):
+ marker=account["email"]+":"+account["password_hash"] if account else USERNAME
+ return hmac.new(PASSWORD.encode("utf-8"),(marker+":"+token).encode("utf-8"),hashlib.sha256).hexdigest()
+
 class Web(BaseHTTPRequestHandler):
  def log_message(self,fmt,*args):print(fmt%args,flush=True)
  def basic_authorized(self):
@@ -147,14 +161,21 @@ class Web(BaseHTTPRequestHandler):
    u,p=base64.b64decode(value[6:],validate=True).decode().split(":",1)
    return self.credentials_match(u,p)
   except (ValueError,UnicodeError):return False
- def credentials_match(self,u,p):
+ def credentials_match(self,u,p,account=...):
+  if not isinstance(u,str) or not isinstance(p,str) or len(u)>254 or len(p)>512:return False
+  if account is ...:account=active_account()
+  if account:
+   if not hmac.compare_digest(u.strip().casefold().encode("utf-8"),account["email"].encode("utf-8")):return False
+   if not password_slots.acquire(blocking=False):return False
+   try:return hmac.compare_digest(password_digest(p,account["salt"]),account["password_hash"])
+   finally:password_slots.release()
   return hmac.compare_digest(u.encode("utf-8"),USERNAME.encode("utf-8")) & hmac.compare_digest(p.encode("utf-8"),PASSWORD.encode("utf-8"))
  def session_hash(self):
   try:
    cookies=SimpleCookie(self.headers.get("Cookie",""))
    token=cookies[SESSION_COOKIE].value
    if not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):return None
-   return hmac.new(PASSWORD.encode("utf-8"),(USERNAME+":"+token).encode("utf-8"),hashlib.sha256).hexdigest()
+   return session_digest(token,active_account())
   except (CookieError,KeyError,ValueError):return None
  def session_authorized(self):
   digest=self.session_hash()
@@ -176,6 +197,8 @@ class Web(BaseHTTPRequestHandler):
   self.send_header("Content-Length","0");self.end_headers()
  def login_page(self,status=200,error=""):
   page=(Path(__file__).parent/"login.html").read_text(encoding="utf-8")
+  if active_account():
+   page=page.replace('>Usuário</label>','>E-mail</label>').replace('type="text" autocomplete="username" placeholder="Seu usuário do NEXO"','type="email" autocomplete="username" placeholder="Seu e-mail"')
   if error:
    page=page.replace('class="feedback" hidden','class="feedback"').replace("{{LOGIN_ERROR}}",error)
   else:page=page.replace("{{LOGIN_ERROR}}","")
@@ -193,18 +216,48 @@ class Web(BaseHTTPRequestHandler):
   with login_lock:
    login_attempts[:]=[t for t in login_attempts if now-t<LOGIN_WINDOW]
    if len(login_attempts)>=LOGIN_LIMIT:return self.login_page(429,"Muitas tentativas. Aguarde um minuto e tente novamente.")
-   valid=self.credentials_match(u,p)
+   account=active_account()
+   valid=self.credentials_match(u,p,account)
    if not valid:login_attempts.append(now)
    else:login_attempts.clear()
   if not valid:return self.login_page(401,"Usuário ou senha incorretos. Tente novamente.")
   token=secrets.token_urlsafe(32)
-  digest=hmac.new(PASSWORD.encode("utf-8"),(USERNAME+":"+token).encode("utf-8"),hashlib.sha256).hexdigest()
+  digest=session_digest(token,account)
   old=self.session_hash()
   with connect() as db:
    db.execute("DELETE FROM web_sessions WHERE expires<=?",(int(time.time()),))
    if old:db.execute("DELETE FROM web_sessions WHERE token_hash=?",(old,))
    db.execute("INSERT INTO web_sessions(token_hash,expires) VALUES(?,?)",(digest,int(time.time())+SESSION_TTL))
   self.redirect("/",self.session_cookie(token,SESSION_TTL))
+ def setup_account(self):
+  if not self.same_origin():return self.js(403,{"error":"Origem rejeitada. Reabra o link."})
+  try:
+   n=int(self.headers.get("Content-Length","0"))
+   if not 1<=n<=8192 or self.headers.get_content_type()!="application/json":raise ValueError()
+   values=json.loads(self.rfile.read(n))
+   if not isinstance(values,dict) or set(values)!={"token","email","password","confirmation"}:raise ValueError()
+   token,email,password,confirmation=(values[k] for k in ("token","email","password","confirmation"))
+   if not all(isinstance(x,str) for x in (token,email,password,confirmation)):raise ValueError()
+  except (ValueError,UnicodeError,KeyError,TypeError):return self.js(400,{"error":"Dados inválidos."})
+  if not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):return self.js(403,{"error":"Link inválido, usado ou expirado."})
+  email=email.strip().casefold()
+  if len(email)>254 or not re.fullmatch(r"[^@\s:]+@[^@\s:]+\.[^@\s:]+",email):return self.js(400,{"error":"Informe um e-mail válido."})
+  if not 12<=len(password)<=128:return self.js(400,{"error":"Escolha uma senha de 12 a 128 caracteres."})
+  if not hmac.compare_digest(password.encode("utf-8"),confirmation.encode("utf-8")):return self.js(400,{"error":"As senhas não coincidem."})
+  digest=hashlib.sha256(token.encode("ascii")).hexdigest()
+  with connect() as db:
+   db.execute("BEGIN IMMEDIATE")
+   found=db.execute("SELECT 1 FROM account_setup WHERE token_hash=? AND expires>?",(digest,int(time.time()))).fetchone()
+   if not found:return self.js(403,{"error":"Link inválido, usado ou expirado. Solicite outro."})
+   if not password_slots.acquire(blocking=False):return self.js(429,{"error":"Tente novamente em instantes."})
+   try:
+    salt=secrets.token_hex(16)
+    hashed=password_digest(password,salt)
+   finally:password_slots.release()
+   db.execute("INSERT INTO web_account(id,email,salt,password_hash) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET email=excluded.email,salt=excluded.salt,password_hash=excluded.password_hash",(email,salt,hashed))
+   db.execute("DELETE FROM account_setup")
+   db.execute("DELETE FROM web_sessions")
+  return self.js(200,{"status":"configured"})
  def logout(self):
   if not self.same_origin():return self.js(403,{"error":"Origem rejeitada"})
   digest=self.session_hash()
@@ -223,6 +276,8 @@ class Web(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlparse(self.path).path
   if path=="/healthz":return self.js(200,{"status":"ok"})
+  if path=="/configurar-acesso":return self.respond(200,(Path(__file__).parent/"setup.html").read_bytes(),"text/html; charset=utf-8")
+  if path=="/setup.js":return self.respond(200,(Path(__file__).parent/"setup.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/login":
    return self.redirect("/") if self.session_authorized() else self.login_page()
   if path=="/login.js":return self.respond(200,(Path(__file__).parent/"login.js").read_bytes(),"text/javascript; charset=utf-8")
@@ -253,6 +308,7 @@ class Web(BaseHTTPRequestHandler):
  def do_POST(self):
   path=urlparse(self.path).path
   if path=="/login":return self.login()
+  if path=="/configurar-acesso":return self.setup_account()
   if path=="/logout":return self.logout()
   if not self.guard():return
   if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta","/api/sync-lesson"):return self.js(404,{"error":"Não encontrado"})

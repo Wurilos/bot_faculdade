@@ -51,3 +51,7 @@ No aplicativo Windows, abra **Biblioteca na VPS**, configure o endereço privado
 ### Acesso ao painel web
 
 Abra https://nexo.kathur.com.br e informe o usuário e a senha já configurados em NEXO_WEB_USER e NEXO_WEB_PASSWORD. O login do painel usa uma sessão privada de 12 horas e o botão Sair da conta invalida essa sessão. O coletor Windows continua usando autenticação HTTP Basic explicitamente nas chamadas da API de sincronização. Não armazene as credenciais no Git.
+
+### Configuração privada de acesso
+
+O responsável pela VPS pode emitir um link de configuração de uso único com um token aleatório de 32 bytes, gravando somente seu SHA-256 e a expiração na tabela account_setup. Envie o token no fragmento de /configurar-acesso#TOKEN, nunca nos logs ou no Git. O formulário permite cadastrar e-mail e senha de no mínimo 12 caracteres; após o uso, a senha é armazenada com PBKDF2-HMAC-SHA256 e sal aleatório, os tokens e sessões antigos são invalidados e as credenciais anteriores deixam de funcionar. Use também o novo e-mail e senha no coletor Windows. Não há cadastro público nem envio automático de e-mail de recuperação.
