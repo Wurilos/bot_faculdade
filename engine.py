@@ -17,7 +17,7 @@ HOME = 'https://app.estudesemfronteiras.com/log_in/index.php'
 SAGAH_HOST = 'metropolitanasp.grupoa.education'
 SAGAH_PATH = re.compile(r'^/sagah/object/default/[0-9]+/?$')
 SECTION_NAMES = ['Apresentação', 'Desafio', 'Infográfico', 'Conteúdo do Livro', 'Dica do Professor', 'Exercícios', 'Na prática', 'Saiba mais']
-FORBIDDEN = re.compile(r'(enviar|submeter|confirmar|finalizar|concluir|salvar|responder|corrigir|entregar|realizar prova|iniciar prova|fazer prova|pagar|comprar|excluir|deletar|logout|sair|matricular)', re.I)
+FORBIDDEN = re.compile(r'(avaliaç(?:ão|ões)|avaliac(?:ao|oes)|marcar como feita|enviar|submeter|confirmar|finalizar|concluir|salvar|responder|corrigir|entregar|realizar prova|iniciar prova|fazer prova|pagar|comprar|excluir|deletar|logout|sair|matricular)', re.I)
 SAFE_EXPAND = re.compile(r'^(?:ver (?:mais|conteúdo|conteudo|imagem|detalhes)|ler mais|mostrar mais|expandir|ampliar|abrir (?:imagem|conteúdo|conteudo|infográfico|infografico)|visualizar|próximo slide|proximo slide)$', re.I)
 RE_SECTION = re.compile('|'.join(re.escape(s) for s in SECTION_NAMES), re.I)
 
@@ -80,7 +80,7 @@ def forbidden_path(url):
     This is NOT a guarantee that an arbitrary LMS page is read-only.
     """
     path=urlsplit(url).path.lower()
-    return bool(re.search(r'/(?:provas?|exames?|quiz(?:zes)?|avaliac(?:ao|oes)|checkout|pagamento|logout|delete|submit)(?:/|$)',path))
+    return bool(re.search(r'/(?:provas?|exames?|quiz(?:zes)?|avaliac(?:ao|oes)|checkout|pagamento|logout|delete|submit)(?:[./_-]|$)',path))
 
 
 def prepare_queue(entries, limit=30):
@@ -161,7 +161,7 @@ def summary(records):
 class Worker:
     def __init__(self, commands, events, output:Path):
         self.commands=commands;self.events=events;self.output=output
-        self.browser=None;self.page=None;self.stopped=False;self.pw=None
+        self.browser=None;self.page=None;self.stopped=False;self.pw=None;self._target_page=None
 
     def emit(self,kind,message,**extra):
         self.events.put({'kind':kind,'message':message,**extra})
@@ -175,7 +175,7 @@ class Worker:
         n=0
         for name in SECTION_NAMES:
             try:
-                if frame.get_by_text(name,exact=True).count():n+=1
+                if any(el.is_visible() for el in frame.get_by_text(re.compile(r'^\s*'+re.escape(name)+r'\s*$',re.I)).all()[:12]):n+=1
             except Exception:pass
         return n
 
@@ -188,13 +188,13 @@ class Worker:
             if 'iniciar aulas' in body:score-=2
             if 'log in' in page.url.lower():score-=3
         except Exception:pass
-        if self.page is page:score+=0.25
         return score
 
     def pick_page(self):
         candidates=self.candidate_pages()
         if not candidates:return None
-        scored=sorted(candidates,key=self.page_score,reverse=True)
+        if self._target_page is not None:return self._target_page if self._target_page in candidates else None
+        scored=sorted(reversed(candidates),key=self.page_score,reverse=True)
         if self.page in candidates and self.page_score(scored[0])<=0 and self.page_score(self.page)<=0:
             return self.page
         self.page=scored[0]
@@ -294,10 +294,50 @@ class Worker:
         target.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
         self.emit('catalog',f'{len(unique)} links encontrados em {len(pages)} abas abertas. Alguns podem não ser aulas; confira os títulos.',entries=unique)
 
+    def launch_lesson(self, page):
+        """Follow only the observed launcher from an explicitly selected ESF lesson.
+        An already-open SAGAH tab is never mistaken for the new lesson.
+        """
+        if portal_stage(page.url) != 'launch_lesson' or not self.browser:
+            return None
+        previous=set(self.browser.pages)
+        label='Clique aqui para abrir o conteúdo'
+        try:
+            controls=page.get_by_role('button',name=label,exact=True).or_(
+                page.get_by_role('link',name=label,exact=True))
+            visible=[el for el in controls.all() if el.is_visible()]
+            if not visible:
+                visible=[el for el in page.get_by_text(label,exact=True).all() if el.is_visible()]
+            if len(visible)!=1:
+                self.emit('error','Não encontrei um único botão de abertura da aula. Abra o conteúdo manualmente.')
+                return None
+            visible[0].click(timeout=8000)
+            deadline=time.monotonic()+18
+            while time.monotonic()<deadline:
+                if self.stopped:return None
+                for candidate in reversed(self.browser.pages):
+                    if candidate.is_closed():continue
+                    if candidate is not page and (candidate in previous or candidate.opener() is not page):
+                        continue
+                    if (urlsplit(candidate.url).hostname==SAGAH_HOST
+                            and portal_stage(candidate.url)=='lesson'):
+                        if max((self.section_matches(f) for f in candidate.frames if allowed(f.url)),default=0)>=2:
+                            self.emit('status','Aula SAGAH aberta; coletor vinculado à aula selecionada.')
+                            return candidate
+                # Playwright dispatches navigation/pop-up events during this wait.
+                open_pages=[p for p in self.browser.pages if not p.is_closed()]
+                if not open_pages:break
+                open_pages[-1].wait_for_timeout(250)
+        except Exception as exc:
+            self.emit('log',f'Abertura SAGAH: {type(exc).__name__}.')
+        self.emit('error','A aula não abriu ou exige intervenção manual. Nenhuma outra aba foi coletada.')
+        return None
+
     def navigate(self,url):
         safe=clean_url(url)
         if not safe or safe!=url or forbidden_path(url):
             self.emit('error','Endereço inválido ou não permitido para coleta.');return False
+        self._target_page=None
         p=self.pick_page()
         if p is None:self.emit('error','Abra o navegador e autentique-se antes de selecionar uma aula.');return False
         try:
@@ -307,6 +347,12 @@ class Worker:
                 self.emit('error','A navegação redirecionou para uma página não autorizada.');return False
             self.dismiss_optional_popups(p)
             stage,note=self.portal_status(p)
+            if stage=='launch_lesson':
+                p=self.launch_lesson(p)
+                if p is None:return False
+                self.page=p
+                stage,note=self.portal_status(p)
+            self._target_page=p
             self.emit('status',f'Página selecionada: {note}')
             return True
         except Exception as exc:
@@ -340,17 +386,22 @@ class Worker:
 
     def find_section(self,page,label):
         """Busca o item por texto visível nos frames da aba, preferindo menu lateral."""
-        variants=[label, label.lower(), label.upper()]
+        variants=[re.compile(r'^\s*'+re.escape(label)+r'\s*$',re.I)]
         for frame in page.frames:
+            if urlsplit(page.url).hostname==SAGAH_HOST and not allowed(frame.url):continue
             for name in variants:
                 try:
-                    matched=frame.get_by_text(name,exact=True)
+                    matched=frame.get_by_text(name)
                     for i in range(min(matched.count(),15)):
                         el=matched.nth(i)
                         if not el.is_visible():continue
                         # Também aceita li/div clicáveis, comuns em menus LMS.
                         outer=el.locator('xpath=ancestor-or-self::*[self::a or self::button or @role="tab" or @role="menuitem" or @role="button" or @onclick][1]')
                         target=outer.first if outer.count() else el
+                        href=target.get_attribute('href') or ''
+                        if href and not href.startswith(('#','javascript:')):
+                            dest=clean_url(href,frame.url)
+                            if not dest or forbidden_path(dest):continue
                         return frame,target
                 except Exception:pass
         return None,None
@@ -369,6 +420,7 @@ class Worker:
     def expand_safe(self,page):
         count=0
         for frame in list(page.frames):
+            if urlsplit(page.url).hostname==SAGAH_HOST and not allowed(frame.url):continue
             try:items=frame.locator('button,a,[role="button"]').all()[:120]
             except Exception:continue
             for x in items:
@@ -378,7 +430,9 @@ class Worker:
                     title=(x.inner_text(timeout=400) or x.get_attribute('aria-label') or '').strip()
                     if not SAFE_EXPAND.fullmatch(title) or FORBIDDEN.search(title):continue
                     href=x.get_attribute('href') or ''
-                    if href and not href.startswith(('#','javascript:','/')) and not allowed(href):continue
+                    if href and not href.startswith(('#','javascript:')):
+                        dest=clean_url(href,frame.url)
+                        if not dest or forbidden_path(dest):continue
                     x.click(timeout=1200);page.wait_for_timeout(220);count+=1
                 except Exception:continue
         return count
@@ -414,6 +468,7 @@ class Worker:
                 return data,[page.url]
         found=[]
         for f in list(page.frames):
+            if urlsplit(page.url).hostname==SAGAH_HOST and not allowed(f.url):continue
             try:
                 data=extract(f)
                 if len(data['text'])>30:
@@ -462,6 +517,8 @@ class Worker:
     def run_task(self,mode,course,subject,expand):
         p=self.sync()
         if p is None:return
+        selected_reader=urlsplit(p.url).path if urlsplit(p.url).hostname==SAGAH_HOST else None
+        self._target_page=None
         stage,note=self.portal_status(p)
         if stage != 'lesson' and not (mode=='Tela atual' and stage=='unknown'):
             self.emit('error',note)
@@ -486,13 +543,17 @@ class Worker:
                     for idx,name in enumerate(SECTION_NAMES,1):
                         if self.stopped:
                             pending.append('Coleta interrompida pelo usuário.');break
-                        p=self.pick_page() or p
+                        if p.is_closed() or (selected_reader and (not allowed(p.url) or urlsplit(p.url).hostname!=SAGAH_HOST or urlsplit(p.url).path!=selected_reader)):
+                            pending.append('A aba da aula mudou ou foi fechada; coleta interrompida para evitar misturar aulas.');break
                         if not self.click_section(p,name):
                             pending.append(f'{name}: seção não localizada ou não clicável')
                             self.emit('log',f'Pendente: {name}')
                         else:
-                            p=self.pick_page() or p
+                            if p.is_closed() or (selected_reader and (not allowed(p.url) or urlsplit(p.url).hostname!=SAGAH_HOST or urlsplit(p.url).path!=selected_reader)):
+                                pending.append('A aula mudou após o clique; coleta interrompida.');break
                             if expand:self.expand_safe(p)
+                            if p.is_closed() or (selected_reader and (not allowed(p.url) or urlsplit(p.url).hostname!=SAGAH_HOST or urlsplit(p.url).path!=selected_reader)):
+                                pending.append('A aula mudou após a expansão; coleta interrompida.');break
                             rec=self.capture(p,folder,name,idx)
                             fingerprint=self.content_fingerprint(rec)
                             if not self.useful_content(rec):
@@ -562,7 +623,7 @@ class Worker:
                 continue
             outcome={'title':item['title'],'status':'navigation_failed'}
             if self.navigate(item['url']):
-                p=self.pick_page()
+                p=self._target_page or self.pick_page()
                 if not p or not allowed(p.url):
                     outcome['status']='invalid_page'
                 elif portal_stage(p.url)=='login':
@@ -623,7 +684,9 @@ class Worker:
                     if cmd['action']=='exit':break
                     try:
                         if cmd['action']=='open':self.open()
-                        elif cmd['action']=='sync':self.sync()
+                        elif cmd['action']=='sync':
+                            self._target_page=None
+                            self.sync()
                         elif cmd['action']=='discover':self.discover()
                         elif cmd['action']=='navigate':self.navigate(cmd['url'])
                         elif cmd['action']=='collect':

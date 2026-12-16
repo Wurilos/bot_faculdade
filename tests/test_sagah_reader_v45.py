@@ -23,8 +23,7 @@ class SagahLessonTests(unittest.TestCase):
    browser=playwright.chromium.launch(headless=True,args=["--no-sandbox"])
    try:
     page=browser.new_page()
-    menu="".join('<button onclick="document.getElementById(\'lesson\').textContent=\'"+str(i)+" '+name+": A engenharia de software é organizada por etapas, processos e equipes, para melhorar a qualidade dos sistemas e assegurar que os produtos atendam aos requisitos dos usuários ao longo de seu ciclo de vida.\'">'+name+"</button>" for i,name in enumerate(SECTION_NAMES))
-    page.goto(SAGAH,wait_until="domcontentloaded",timeout=4000) if False else None
+    menu="".join(f'<button onclick="document.getElementById(\'lesson\').textContent=\'{i} {name}: A engenharia de software é organizada por etapas, processos e equipes, para melhorar a qualidade dos sistemas e assegurar que os produtos atendam aos requisitos dos usuários ao longo de seu ciclo de vida.\'">{name}</button>' for i,name in enumerate(SECTION_NAMES))
     page.set_content('<aside>'+menu+'<button onclick="window.submitted=true">Avalie esta aula</button></aside><main><article id="lesson">Apresentação: introdução aos conceitos e métodos da engenharia de software, incluindo planejamento, implementação, testes e manutenção.</article></main>')
     worker=Worker(queue.Queue(),queue.Queue(),Path(tempfile.mkdtemp()))
     worker.extract_sagah_section(page)
