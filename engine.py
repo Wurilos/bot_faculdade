@@ -256,7 +256,7 @@ class Worker:
         if stage=='subjects':
             return stage,'Lista de disciplinas: selecione «Aulas» (verde), nunca «Avaliação».'
         if stage=='launch_lesson':
-            return stage,'Página intermediária: clique em «Clique aqui para abrir o conteúdo» para abrir a aula SAGAH.''
+            return stage,'Página intermediária: clique em «Clique aqui para abrir o conteúdo» para abrir a aula SAGAH.'
         if stage=='lesson':
             return stage,f'Aula detectada: {matches}/8 seções identificadas.'
         return stage,'Aula ainda não reconhecida; abra uma seção no navegador antes de coletar.'
