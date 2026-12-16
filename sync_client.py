@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 from urllib.error import HTTPError, URLError
 
-DEFAULT_URL = "http://127.0.0.1:18095"
+DEFAULT_URL = "https://nexo.kathur.com.br"
 SECTION_NAMES = ("Apresentação", "Desafio", "Infográfico", "Conteúdo do Livro", "Dica do Professor", "Exercícios", "Na prática", "Saiba mais", "Tela atual")
 
 

@@ -3,12 +3,16 @@ services:
     image: python:3.12-slim
     container_name: nexo-academico-web
     restart: unless-stopped
-    network_mode: host
+    networks:
+      kathur-proxy:
+        aliases: [nexo-academico-web]
+    ports:
+      - "127.0.0.1:18095:18095"
     working_dir: /app
     command: ["python", "-u", "web/server.py"]
     environment:
       NEXO_DATA_DIR: /data
-      NEXO_WEB_BIND: 127.0.0.1
+      NEXO_WEB_BIND: 0.0.0.0
       NEXO_WEB_PORT: "18095"
       NEXO_WEB_USER: ${NEXO_WEB_USER:-admin}
       NEXO_WEB_PASSWORD: ${NEXO_WEB_PASSWORD:?Defina senha no arquivo .env}
@@ -23,3 +27,8 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 256m
+
+networks:
+  kathur-proxy:
+    external: true
+    name: kathur-proxy

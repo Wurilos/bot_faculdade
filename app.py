@@ -296,7 +296,7 @@ class App(ctk.CTk):
         ctk.CTkButton(row,text='Sincronizar coletas locais',command=self.sync_existing,fg_color=TEAL,text_color='#082827',height=38).pack(side='left')
         self.sync_status=self.label(p,'Aguardando configuração. A senha da biblioteca não será salva em arquivo.',color=MUTED,wraplength=760,justify='left')
         self.sync_status.pack(anchor='w',padx=20,pady=(0,20))
-        self.label(root,'Sem domínio: mantenha aberto o túnel SSH para 127.0.0.1:18095. Com domínio, use HTTPS. As coletas ficam salvas localmente mesmo quando a VPS estiver inacessível.',size=12,color=MUTED,wraplength=790,justify='left').pack(anchor='w',pady=8)
+        self.label(root,'Use https://nexo.kathur.com.br. Se necessário, use o endereço local do túnel SSH. As coletas ficam salvas localmente mesmo quando a VPS estiver inacessível.',size=12,color=MUTED,wraplength=790,justify='left').pack(anchor='w',pady=8)
 
     def library_config(self):
         return {"url":endpoint(self.sync_url.get()),"user":self.sync_user.get(),"password":self.sync_password.get()}

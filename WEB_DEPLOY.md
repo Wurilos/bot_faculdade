@@ -34,7 +34,7 @@ O painel web possui navegação entre cinco áreas; a API protegida permite cada
 A tarefa **Gerar resumo** já é executada diretamente sobre um material cadastrado. A fila web **não executa** o motor Playwright. A coleta na Estude Sem Fronteiras precisa de sessão autenticada segura no servidor, homologação no portal e controles de operação. Não há submissão automática de avaliações.
 
 ## Restrições de segurança
-A implantação usa a rede do host exclusivamente para contornar o esgotamento das pools Docker existentes, porém o serviço escuta apenas em `127.0.0.1:18095`. **Não** altere o bind para `0.0.0.0` e não encaminhe a porta publicamente. Antes de configurar domínio: HTTPS, autenticação apropriada, restrição de acesso, política de backup e proteção das sessões do LMS.
+A configuração original usava rede do host. Na implantação HTTPS, o NEXO está ligado à rede Docker do proxy e o bind `0.0.0.0` fica restrito ao container. A porta publicada no host deve continuar em `127.0.0.1:18095`, nunca em todas as interfaces. O proxy HTTPS exige autenticação do NEXO e não recebe a sessão acadêmica.
 
 **Importante:** não remover containers, networks ou regras de Caddy dos demais sistemas.
 
@@ -102,3 +102,7 @@ A biblioteca web não comprova, por si, que a coleta autenticada da Estude Sem F
 O envio inclui apenas curso, disciplina, título, nomes das seções e textos aceitos na coleta. Não inclui URL do portal, cookies, códigos de WhatsApp, capturas, imagens, links, perfil Chromium, tokens acadêmicos ou diagnóstico. O resumo é extrativo e produzido automaticamente no servidor privado; as seções disponíveis são declaradas no resumo. Nenhum progresso oficial ou avaliação é alterado. A versão nova reconhece o título e as seções válidas no manifesto. Coletas antigas sem esses dados podem continuar sendo importadas manualmente, e não são classificadas por adivinhação.
 
 API autenticada: `GET /api/sync-status`, `POST /api/sync-lesson`. A conexão é HTTPS ou loopback por túnel SSH; redirecionamentos e proxies herdados são recusados. A VPS não precisa receber a sessão do portal e a porta 18095 permanece privada. A homologação com conteúdo real depende de sua sessão autenticada no Windows.
+
+## Publicação HTTPS (nexo.kathur.com.br)
+
+O Compose conecta o NEXO à rede Docker externa `kathur-proxy` existente. A porta do host continua publicada apenas em `127.0.0.1:18095` (o bind 0.0.0.0 é somente interno ao container). Caddy termina TLS e encaminha as solicitações ao nome privado `nexo-academico-web:18095`. O fragmento versionado está em `deploy/Caddyfile.nexo`; o DNS A deve apontar para a VPS e o administrador deve validar o Caddy antes de recarregar. Não exponha diretamente a porta 18095. A autenticação do NEXO Web continua obrigatória para a biblioteca, os materiais e a sincronização. O endereço preferencial do coletor é `https://nexo.kathur.com.br`; a URL local por túnel SSH continua disponível como alternativa. O login acadêmico e o WhatsApp permanecem no navegador do usuário.

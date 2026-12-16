@@ -1,0 +1,7 @@
+nexo.kathur.com.br {
+    header Strict-Transport-Security "max-age=31536000"
+    request_body {
+        max_size 4MB
+    }
+    reverse_proxy nexo-academico-web:18095
+}
