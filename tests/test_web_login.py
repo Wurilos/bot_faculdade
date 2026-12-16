@@ -63,4 +63,3 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(self.request("GET","/api/library",headers={"Cookie":cookie})[0],401)
         self.assertEqual(self.request("GET","/",headers={"Cookie":cookie})[0],303)
 if __name__=="__main__":unittest.main()
-
