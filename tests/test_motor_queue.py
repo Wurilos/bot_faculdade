@@ -19,14 +19,18 @@ TOKEN="test-internal-"+"x"*48
 class FakeMotor(BaseHTTPRequestHandler):
     ready=False
     def log_message(self,*args):pass
+    def do_GET(self):
+        response={"online":True,"opened":True,"busy":False,"stage":"subjects"}
+        body=json.dumps(response).encode()
+        self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_POST(self):
         assert self.headers.get("Authorization")=="Bearer "+TOKEN
         request=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert request==TARGET
+        assert request["course"]==TARGET["course"] and request["lesson_title"] in (TARGET["lesson_title"],"Conceitos da engenharia de software")
         if not FakeMotor.ready:
             response={"status":"waiting","message":"Autentique o portal."}
         else:
-            response={"status":"partial","payload":dict(TARGET,sections=[{"section":"Apresentação","text":"Texto simulado da aula sobre análise de requisitos. A identificação das necessidades dos usuários orienta a especificação de funcionalidades e a validação da solução de software."}])}
+            response={"status":"partial","payload":dict(request,sections=[{"section":"Apresentação","text":"Texto simulado da aula sobre análise de requisitos. A identificação das necessidades dos usuários orienta a especificação de funcionalidades e a validação da solução de software."}])}
         body=json.dumps(response).encode()
         self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
 
@@ -76,6 +80,19 @@ class QueueTests(unittest.TestCase):
                 _,_,body=request("GET","/api/library",headers=headers)
                 self.assertEqual(json.loads(body)[0]["summary_count"],1)
                 self.assertEqual(request("POST","/api/motor/run",json.dumps({"job_id":job["id"]}),{"Origin":"https://example.com","Content-Type":"application/json","Cookie":headers["Cookie"]})[0],403)
+                code,_,body=request("POST","/api/jobs",json.dumps({"course":TARGET["course"],"subject":"CICLO DE VIDA DE SOFTWARE — #1 Conceitos da engenharia de software","kind":"Coletar aula"}),headers)
+                self.assertEqual(code,201)
+                second=json.loads(body)["id"]
+                self.assertEqual(request("POST","/api/motor/run-queue","{}",headers)[0],202)
+                for _ in range(80):
+                    _,_,body=request("GET","/api/state",headers=headers)
+                    matching=next(j for j in json.loads(body)["jobs"] if j["id"]==second)
+                    if matching["status"]=="parcial":break
+                    time.sleep(.1)
+                else:self.fail("Fila não executou a segunda aula")
+                self.assertIsInstance(matching["summary_id"],int)
+                _,_,body=request("GET","/api/library",headers=headers)
+                self.assertEqual(json.loads(body)[0]["summary_count"],2)
             finally:
                 proc.terminate();proc.wait(timeout=5);fake.shutdown();fake.server_close();FakeMotor.ready=False
 

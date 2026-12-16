@@ -33,7 +33,7 @@ with connect() as db:
  job_cols={row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
  if "detail" not in job_cols:db.execute("ALTER TABLE jobs ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
  if "summary_id" not in job_cols:db.execute("ALTER TABLE jobs ADD COLUMN summary_id INTEGER")
- db.execute("UPDATE jobs SET status='aguardando portal',detail='Abra o portal no NEXO, autentique-se e expanda a disciplina.' WHERE kind='Coletar aula' AND status IN ('aguardando motor','coletando','preparando coleta')")
+ db.execute("UPDATE jobs SET status='aguardando portal',detail='Autentique-se no portal do NEXO e execute a fila.' WHERE kind='Coletar aula' AND status IN ('aguardando motor','coletando','preparando coleta')")
  db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
 with connect() as db:
  db.execute("CREATE TABLE IF NOT EXISTS summaries(id INTEGER PRIMARY KEY, material_id INTEGER NOT NULL, job_id INTEGER NOT NULL, text TEXT NOT NULL, created TEXT)")
@@ -181,7 +181,7 @@ def update_job(job,status,detail,summary_id=None):
  with connect() as db:
   db.execute("UPDATE jobs SET status=?,detail=?,summary_id=COALESCE(?,summary_id) WHERE id=?",(status,detail,summary_id,job))
 
-def execute_job(job,target):
+def perform_job(job,target):
  try:
   result=motor_call("/collect",target,timeout=250)
   status=result.get("status")
@@ -191,13 +191,49 @@ def execute_job(job,target):
    stored=sync_lesson(payload)
    complete=stored["complete"]
    update_job(job,"concluído" if complete else "parcial",str(stored["sections_saved"])+"/8 seções salvas; resumo disponível na biblioteca.",stored["summary_id"])
+   return "concluído" if complete else "parcial"
   elif status=="waiting":
    update_job(job,"aguardando portal",str(result.get("message","Abra a aula e tente novamente."))[:420])
+   return "aguardando portal"
   else:
    update_job(job,"falha",str(result.get("message","Coleta não confirmada."))[:420])
+   return "falha"
  except Exception as e:
   update_job(job,"falha",str(e)[:420] if isinstance(e,ValueError) else "Não foi possível confirmar a coleta.")
+  return "falha"
+
+def execute_job(job,target):
+ try:perform_job(job,target)
  finally:motor_job_lock.release()
+
+def execute_queue(items):
+ try:
+  for job,target in items:
+   update_job(job,"coletando","Localizando a aula no portal.")
+   status=perform_job(job,target)
+   if status in ("aguardando portal","falha"):break
+ finally:motor_job_lock.release()
+
+def start_queue():
+ if not MOTOR_URL:return 503,{"error":"Motor não configurado."}
+ if not motor_job_lock.acquire(blocking=False):return 409,{"error":"Outra coleta está em execução."}
+ try:
+  motor=motor_call("/state")
+  if not motor.get("opened") or motor.get("stage")=="login":
+   motor_job_lock.release()
+   return 409,{"error":"Abra o Portal da faculdade e faça login antes de executar a fila."}
+  with connect() as db:
+   rows=db.execute("SELECT * FROM jobs WHERE kind='Coletar aula' AND status IN ('aguardando portal','parcial','falha') ORDER BY id LIMIT 30").fetchall()
+  items=[(r["id"],target_for(r["course"],r["subject"])) for r in rows]
+  items=[item for item in items if item[1]]
+  if not items:
+   motor_job_lock.release()
+   return 400,{"error":"Não há aulas pendentes na fila."}
+  threading.Thread(target=execute_queue,args=(items,),daemon=True).start()
+  return 202,{"status":"coletando","total":len(items)}
+ except Exception:
+  motor_job_lock.release()
+  return 503,{"error":"Não foi possível iniciar a fila."}
 
 def start_job(job_id):
  if type(job_id) is not int:return 400,{"error":"Tarefa inválida."}
@@ -391,7 +427,7 @@ class Web(BaseHTTPRequestHandler):
   if path=="/login":return self.login()
   if path=="/configurar-acesso":return self.setup_account()
   if path=="/logout":return self.logout()
-  if path in ("/api/motor/action","/api/motor/run"):
+  if path in ("/api/motor/action","/api/motor/run","/api/motor/run-queue"):
    if not self.session_authorized():return self.js(401,{"error":"Entre na conta."})
    if not self.same_origin():return self.js(403,{"error":"Origem rejeitada."})
    try:
@@ -400,6 +436,9 @@ class Web(BaseHTTPRequestHandler):
     data=json.loads(self.rfile.read(n))
     if not isinstance(data,dict):raise ValueError()
    except (ValueError,TypeError,UnicodeError):return self.js(400,{"error":"Comando inválido."})
+   if path.endswith("/run-queue"):
+    status,result=start_queue()
+    return self.js(status,result)
    if path.endswith("/run"):
     status,result=start_job(data.get("job_id"))
     return self.js(status,result)
@@ -503,7 +542,7 @@ class Web(BaseHTTPRequestHandler):
    if kind=="Coletar aula" and not target_for(course,subject):
     return self.js(400,{"error":"Selecione uma aula exata na página Pós-graduações para coletar."})
    with connect() as db:
-    detail="Abra o portal, autentique-se e expanda a disciplina. Depois execute esta tarefa." if kind=="Coletar aula" else ""
+    detail="Autentique-se no portal e execute a tarefa. O motor tenta localizar a disciplina automaticamente." if kind=="Coletar aula" else ""
     item=db.execute("INSERT INTO jobs(course,subject,kind,status,created,detail) VALUES(?,?,?,?,?,?)",(course,subject.strip(),kind,status,datetime.now(timezone.utc).isoformat(),detail)).lastrowid
     summary_id=None
     if material:

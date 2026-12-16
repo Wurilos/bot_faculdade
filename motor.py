@@ -27,7 +27,7 @@ ROOT.mkdir(parents=True, exist_ok=True)
 COMMANDS = queue.Queue(maxsize=12)
 LOCK = threading.Lock()
 STATE = {"online": True, "opened": False, "busy": False, "stage": "closed", "message": "Abra o portal e autentique-se.", "tabs": 0, "progress": 0}
-KEYS = {"Tab", "Enter", "Backspace", "Escape", "Delete", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageDown", "PageUp"}
+KEYS = {"Tab", "Enter", "Backspace", "Escape", "Delete", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageDown", "PageUp", "Shift+Tab", "Control+a", "Meta+a"}
 
 def update(**values):
     with LOCK:
@@ -131,6 +131,7 @@ class Portal:
         if p is None:
             raise ValueError("Abra o portal primeiro.")
         before = set(self.pages())
+        p.bring_to_front()
         if op == "click":
             x, y = data.get("x"), data.get("y")
             if type(x) not in (int, float) or type(y) not in (int, float) or not 0 <= x < WIDTH or not 0 <= y < HEIGHT:
@@ -149,6 +150,8 @@ class Portal:
             dy = data.get("dy")
             if type(dy) is not int or not -1200 <= dy <= 1200:
                 raise ValueError("Rolagem inválida.")
+            x,y=data.get("x"),data.get("y")
+            if type(x) in (int,float) and type(y) in (int,float) and 0<=x<WIDTH and 0<=y<HEIGHT:p.mouse.move(x,y)
             p.mouse.wheel(0, dy)
         elif op == "next_tab":
             pages = self.pages()
@@ -167,29 +170,112 @@ class Portal:
         self.refresh()
         return snapshot()
 
+    def unique_control(self, root, label):
+        pattern=re.compile(r"^\s*"+re.escape(label)+r"\s*$",re.I)
+        try:
+            controls=root.get_by_role("button",name=pattern).or_(root.get_by_role("link",name=pattern))
+            visible=[el for el in controls.all() if el.is_visible()]
+            if not visible:
+                visible=[el for el in root.get_by_text(pattern).all() if el.is_visible() and
+                         el.evaluate("e => !!e.closest('a,button,[role=button],[onclick]')")]
+            return visible[0] if len(visible)==1 else None
+        except Exception:return None
+
+    def named_control(self,page,heading,label):
+        # Search the nearest bounded panel containing the exact academic title and a single action.
+        try:
+            matches=page.get_by_text(re.compile(r"^\s*"+re.escape(heading)+r"\s*$",re.I)).all()
+            visible=[x for x in matches[:25] if x.is_visible()]
+            if len(visible)!=1:return None
+            anchor=visible[0]
+            for level in range(1,7):
+                container=anchor.locator("xpath="+"/".join([".."]*level))
+                if not container.count():break
+                tag=container.evaluate("el => el.tagName.toLowerCase()")
+                if tag in ("body","html","main"):break
+                action=self.unique_control(container,label)
+                if action is not None:return action
+                # Do not expand to a parent that includes multiple equally named controls.
+                count=container.get_by_text(re.compile(r"^\s*"+re.escape(label)+r"\s*$",re.I)).count()
+                if count>1:break
+        except Exception:pass
+        return None
+
+    def follow_control(self,page,control):
+        before=set(self.pages())
+        control.click(timeout=7000)
+        page.wait_for_timeout(700) if not page.is_closed() else None
+        new=[p for p in self.pages() if p not in before]
+        self.page=new[-1] if new else page
+        return self.active()
+
+    def grade_page(self,course):
+        """Navigate only known, uniquely identified academic actions; never authenticate or submit an evaluation."""
+        attempted=set()
+        for _ in range(7):
+            grades=[p for p in self.pages() if portal_stage(p.url)=="subjects" and course_matches(p.url,course)]
+            if grades:return grades[-1]
+            p=self.active()
+            # Prefer a known courses or interstitial tab over an old reader.
+            candidates=[q for q in reversed(self.pages()) if portal_stage(q.url) in ("courses","promotion","interstitial")]
+            if candidates:p=candidates[0]
+            if p is None:return None
+            stage=portal_stage(p.url)
+            key=(stage,p.url)
+            if key in attempted:return None
+            attempted.add(key)
+            try:
+                self.worker.dismiss_optional_popups(p)
+                if stage=="promotion":
+                    control=self.unique_control(p,"Ir para meus cursos")
+                elif stage=="courses":
+                    # The exact course name must be inside the same bounded container as the action.
+                    control=self.named_control(p,course,"Iniciar aulas")
+                elif stage=="interstitial":
+                    # If the portal exposes course context, it must match the selected course.
+                    values=parse_qs(urlsplit(p.url).query).get("curso",[])
+                    if values and not course_matches(p.url,course):return None
+                    control=self.unique_control(p,"Ir para minhas aulas")
+                else:return None
+                if control is None:return None
+                self.follow_control(p,control)
+            except Exception:return None
+        return None
+
+    def visible_lessons(self,p):
+        try:
+            return p.locator("a[href]").evaluate_all("""els => els.filter(a => { const r=a.getBoundingClientRect(); const s=getComputedStyle(a); return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'; })
+                .map(a => ({title:(a.innerText||a.title||'').trim(),url:a.href}))""")[:500]
+        except Exception:return []
+
     def collect(self, target):
         course, subject, title = (target.get(k, "") for k in ("course", "subject", "lesson_title"))
         if not all(isinstance(x, str) and 1 <= len(x) <= 180 for x in (course, subject, title)):
             return {"status": "waiting", "message": "Selecione uma aula válida no catálogo."}
         if self.active() is None:
             return {"status": "waiting", "message": "Abra o portal no NEXO, faça login e acesse a grade do curso."}
-        entries = []
-        # Read only visible links on the actual course list. A collapsed discipline must be opened by the user.
-        for p in self.pages():
-            if portal_stage(p.url) != "subjects" or not course_matches(p.url, course):
-                continue
-            try:
-                values = p.locator("a[href]").evaluate_all("""els => els.filter(a => a.getClientRects().length)
-                    .map(a => ({title:(a.innerText||a.title||'').trim(),url:a.href}))""")
-                entries.extend(values[:500])
-            except Exception:
-                pass
-        url = choose_lesson(entries, course, title)
+        if portal_stage(self.active().url)=="login" and not any(portal_stage(p.url) in ("courses","subjects","promotion","interstitial") for p in self.pages()):
+            return {"status":"waiting","message":"Autentique-se no Portal da faculdade e confirme manualmente o código recebido, se solicitado."}
+        grade=self.grade_page(course)
+        if grade is None:
+            return {"status":"waiting","message":"Não localizei a grade de "+course+". Abra Meus cursos; a automação retoma a navegação a partir da lista conhecida."}
+        self.page=grade
+        url=choose_lesson(self.visible_lessons(grade),course,title)
         if not url:
-            return {"status": "waiting", "message": "No portal, abra a grade do curso e expanda a disciplina "+subject+". A aula exata precisa aparecer na lista."}
-        self.worker._target_page = None
-        self.worker.page = next((p for p in self.pages() if portal_stage(p.url)=="subjects" and course_matches(p.url,course)), self.active())
+            try:
+                action=self.named_control(grade,subject,"Aulas")
+                if action is not None:
+                    self.follow_control(grade,action)
+                    grade.wait_for_timeout(500)
+                    url=choose_lesson(self.visible_lessons(grade),course,title)
+            except Exception:pass
+        if not url:
+            return {"status":"waiting","message":"Não localizei a aula exata em "+subject+". Confirme a grade e, se necessário, expanda essa disciplina uma vez."}
+        self.worker._target_page=None
+        self.worker.page=grade
         # Use a new tab for the verified launcher so the grade stays open.
+        original_pages=set(self.pages())
+        completed=False
         tab = self.worker.browser.new_page()
         try:
             tab.goto(url, wait_until="domcontentloaded", timeout=35000)
@@ -217,6 +303,7 @@ class Portal:
                     if not result or not result.get("count"):
                         return {"status":"failed", "message":"Nenhuma seção válida foi coletada. Confira a aula no portal."}
                     payload = payload_for(result["folder"])
+                    completed=True
                     return {"status":result["status"],"payload":payload,"count":result["count"],"pending":result["pending"]}
                 finally:
                     self.worker.output = old_output
@@ -224,6 +311,13 @@ class Portal:
             return {"status": "failed", "message": "A leitura foi interrompida. Confira o portal e tente novamente."}
         finally:
             self.worker._target_page = None
+            if completed:
+                for page in self.pages():
+                    if page not in original_pages:
+                        try:page.close()
+                        except Exception:pass
+                self.page=grade
+                self.worker.page=grade
             self.refresh()
 
 def loop():

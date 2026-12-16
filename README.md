@@ -60,3 +60,7 @@ O responsável pela VPS pode emitir um link de configuração de uso único com 
 ### Motor de coleta na VPS
 
 Em Portal da faculdade, abra o navegador privado, faça login e confirme o código do WhatsApp manualmente, abra a grade do curso e expanda a disciplina. Registre a aula pelo catálogo e execute a tarefa correspondente. O motor coleta apenas a aula identificada pelos links visíveis e salva o resumo na biblioteca; se a aula não puder ser identificada, a tarefa permanece aguardando portal. O navegador usa uma sessão dedicada na VPS, sem acesso público direto ao motor. Não há submissão de avaliações, tentativa de contornar CAPTCHA, nem conclusão oficial automatizada.
+
+### Fila e navegador integrado
+
+O teclado do navegador aceita digitação direta, colagem, Tab e Enter; a entrada alternativa permanece disponível. Depois de autenticar manualmente o portal, use Executar pendentes. O motor tenta localizar a grade e expandir a disciplina pelo título exato, sem clicar em avaliações. Uma tarefa incompleta continua pendente ou parcial; se a navegação não puder ser confirmada, a sequência pausa e indica a intervenção necessária. A rede do motor usa a sub-rede exclusiva reservada na VPS, sem porta pública.

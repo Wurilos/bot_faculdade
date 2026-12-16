@@ -243,8 +243,9 @@ class Worker:
         return closed
 
     def portal_status(self, page):
-        matches=max((self.section_matches(f) for f in page.frames), default=0)
-        stage=portal_stage(page.url,matches)
+        stage=portal_stage(page.url)
+        matches=max((self.section_matches(f) for f in page.frames), default=0) if stage in ("lesson","unknown") else 0
+        if stage=="unknown":stage=portal_stage(page.url,matches)
         if stage=='login':
             return stage,'Faça login no portal e confirme manualmente o código recebido pelo WhatsApp.'
         if stage=='promotion':

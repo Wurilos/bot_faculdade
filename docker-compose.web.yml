@@ -64,6 +64,9 @@ volumes:
 
 networks:
   nexo-motor-net:
+    ipam:
+      config:
+        - subnet: 10.241.0.32/28
   kathur-proxy:
     external: true
     name: kathur-proxy

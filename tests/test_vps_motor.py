@@ -10,6 +10,7 @@ from motor import Portal, choose_lesson
 from engine import SECTION_NAMES
 from playwright.sync_api import sync_playwright
 
+COURSES="https://app.estudesemfronteiras.com/log_in/my_courses.php"
 GRADE="https://app.estudesemfronteiras.com/log_in/start_lessons_pos.php?curso=Engenharia+de+Software"
 LAUNCH="https://app.estudesemfronteiras.com/log_in/assistirAulaSagah.php?curso=Engenharia+de+Software&aula_id=123"
 READER="https://metropolitanasp.grupoa.education/sagah/object/default/123456"
@@ -31,19 +32,39 @@ class MotorTests(unittest.TestCase):
             reader="<h1>Análise de Requisitos</h1><aside>"+buttons+"</aside><main><article>Apresentação inicial com conteúdo didático simulado sobre requisitos de software. O objetivo é organizar necessidades e validar as expectativas das partes interessadas.</article></main><script>document.querySelectorAll('button').forEach(b=>b.onclick=()=>document.querySelector('article').textContent='Seção '+b.dataset.section+' '+b.textContent+'. '+('Conteúdo de aula simulado para revisão dos conceitos de desenvolvimento, validação e comunicação de requisitos. ').repeat(2))</script>"
             def route(r):
                 u=r.request.url
+                if u==COURSES:
+                    return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<article><h2>Engenharia de Software</h2><a href="{GRADE}">Iniciar aulas</a></article><article><h2>Outro curso</h2><button>Iniciar aulas</button></article>""")
                 if u==GRADE:
-                    return r.fulfill(content_type="text/html; charset=utf-8",body='<a href="'+LAUNCH+'">#4 - Análise de Requisitos</a>')
+                    return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<section><h2>ENGENHARIA DE REQUISITOS I</h2><button onclick="document.getElementById('lesson').hidden=false">Aulas</button><button>Avaliação</button><div id="lesson" hidden><a href="{LAUNCH}">#4 - Análise de Requisitos</a></div></section>""")
                 if u==LAUNCH:
                     return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<a href="{READER}">Clique aqui para abrir o conteúdo</a>""")
                 if u==READER:return r.fulfill(content_type="text/html; charset=utf-8",body=reader)
                 return r.abort()
             context.route("**/*",route)
-            page=context.new_page();page.goto(GRADE)
+            page=context.new_page();page.goto(COURSES)
             portal=Portal(pw);portal.worker.browser=context;portal.page=page
             result=portal.collect(TARGET)
             self.assertIn(result["status"],("done","partial"),result)
             self.assertEqual(result["payload"]["lesson_title"],TARGET["lesson_title"])
             self.assertGreaterEqual(len(result["payload"]["sections"]),1)
+            self.assertEqual(portal.active().url,GRADE)
+            self.assertEqual(len(portal.pages()),1)
+            browser.close()
+
+    def test_keyboard_updates_real_chromium_field(self):
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,args=["--no-sandbox"])
+            context=browser.new_context(viewport={"width":1280,"height":800})
+            url="https://app.estudesemfronteiras.com/log_in/index.php"
+            context.route("**/*",lambda r:r.fulfill(content_type="text/html; charset=utf-8",body='<input id="login" style="position:absolute;left:20px;top:20px;width:260px;height:40px"><input id="password" type="password">'))
+            page=context.new_page();page.goto(url)
+            portal=Portal(pw);portal.worker.browser=context;portal.page=page
+            portal.control({"action":"click","x":50,"y":40})
+            portal.control({"action":"text","text":"123456"})
+            self.assertEqual(page.locator("#login").input_value(),"123456")
+            portal.control({"action":"key","key":"Control+a"})
+            portal.control({"action":"text","text":"999"})
+            self.assertEqual(page.locator("#login").input_value(),"999")
             browser.close()
 
 if __name__=="__main__":unittest.main()
