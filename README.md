@@ -46,3 +46,8 @@ No Catálogo de aulas, clique **Mapear abas abertas**. O NEXO examina as abas j�
 ## Biblioteca de estudos na VPS (v4.6)
 
 No aplicativo Windows, abra **Biblioteca na VPS**, configure o endereço privado (túnel SSH) ou domínio HTTPS e as credenciais do NEXO Web. Teste a conexão e habilite a sincronização automática. Cada aula é classificada pelo curso, disciplina e título selecionados e recebe um resumo extrativo persistente. Se estiver offline, a coleta permanece no computador; tente novamente pela mesma tela. Veja [WEB_DEPLOY.md](WEB_DEPLOY.md) para o túnel e a configuração. Login da faculdade e códigos de verificação continuam manuais.
+
+
+### Acesso ao painel web
+
+Abra https://nexo.kathur.com.br e informe o usuário e a senha já configurados em NEXO_WEB_USER e NEXO_WEB_PASSWORD. O login do painel usa uma sessão privada de 12 horas e o botão Sair da conta invalida essa sessão. O coletor Windows continua usando autenticação HTTP Basic explicitamente nas chamadas da API de sincronização. Não armazene as credenciais no Git.

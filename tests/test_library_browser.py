@@ -34,7 +34,7 @@ class LibraryBrowser(unittest.TestCase):
         except Exception:
             cls.pw.stop();cls.process.terminate();cls.tmp.cleanup()
             raise
-        cls.context=cls.browser.new_context(http_credentials={"username":cls.user,"password":cls.password})
+        cls.context=cls.browser.new_context()
     @classmethod
     def tearDownClass(cls):
         cls.context.close()
@@ -64,6 +64,10 @@ class LibraryBrowser(unittest.TestCase):
         errors=[]
         page.on("pageerror",lambda error:errors.append(str(error)))
         page.goto(f"http://127.0.0.1:{self.port}/",wait_until="domcontentloaded")
+        page.get_by_label("Usuário").fill(self.user)
+        page.get_by_label("Senha",exact=True).fill(self.password)
+        page.get_by_role("button",name="Entrar no NEXO").click()
+        page.wait_for_url(f"http://127.0.0.1:{self.port}/")
         page.locator('[data-page="library"]').click()
         page.locator("#library-courses button.library-tile").filter(has_text=course).click()
         page.locator("#library-subjects button.library-tile").filter(has_text="CICLO DE VIDA DE SOFTWARE").click()
@@ -73,6 +77,9 @@ class LibraryBrowser(unittest.TestCase):
         page.wait_for_function("document.getElementById('library-original-text').textContent.includes('cascata')",timeout=6000)
         self.assertIn("cascata",page.locator("#library-original-text").text_content())
         self.assertFalse(errors,"; ".join(errors))
+        page.get_by_role("button",name="Sair da conta").click()
+        page.wait_for_url("**/login")
+        self.assertTrue(page.get_by_label("Usuário").is_visible())
         page.close()
 
 if __name__=="__main__":unittest.main()

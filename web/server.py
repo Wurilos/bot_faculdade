@@ -1,17 +1,25 @@
-import base64, hmac, json, os, sqlite3, re, hashlib
+import base64, hmac, json, os, sqlite3, re, hashlib, secrets, time, threading
+from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime,timezone
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 ROOT=Path(os.environ.get("NEXO_DATA_DIR","/data"));ROOT.mkdir(parents=True,exist_ok=True)
 DB=ROOT/"nexo.db"
 USERNAME=os.environ.get("NEXO_WEB_USER","admin")
 PASSWORD=os.environ.get("NEXO_WEB_PASSWORD","")
 if len(PASSWORD)<20:raise RuntimeError("NEXO_WEB_PASSWORD requer 20 caracteres ou mais")
+SESSION_COOKIE="__Host-nexo_session"
+SESSION_TTL=12*60*60
+LOGIN_WINDOW=60
+LOGIN_LIMIT=8
+login_lock=threading.Lock()
+login_attempts=[]
 COURSES=["Engenharia de Software","Ciência de Dados e Big Data Analytics","Inteligência Artificial na Prática","MBA em Social Media e Tráfego Pago"]
 def connect():
  c=sqlite3.connect(DB,timeout=15);c.row_factory=sqlite3.Row;return c
 with connect() as db:
+ db.execute("CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
  db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, course TEXT, subject TEXT, kind TEXT, status TEXT, created TEXT)")
  db.execute("CREATE TABLE IF NOT EXISTS materials(id INTEGER PRIMARY KEY, course TEXT, title TEXT, content TEXT, created TEXT)")
 with connect() as db:
@@ -132,27 +140,96 @@ def read(sql):
  with connect() as db:return [dict(x) for x in db.execute(sql)]
 class Web(BaseHTTPRequestHandler):
  def log_message(self,fmt,*args):print(fmt%args,flush=True)
- def authorized(self):
+ def basic_authorized(self):
   value=self.headers.get("Authorization","")
   try:
    if not value.startswith("Basic "):return False
    u,p=base64.b64decode(value[6:],validate=True).decode().split(":",1)
-   return hmac.compare_digest(u,USERNAME) and hmac.compare_digest(p,PASSWORD)
+   return self.credentials_match(u,p)
   except (ValueError,UnicodeError):return False
+ def credentials_match(self,u,p):
+  return hmac.compare_digest(u.encode("utf-8"),USERNAME.encode("utf-8")) & hmac.compare_digest(p.encode("utf-8"),PASSWORD.encode("utf-8"))
+ def session_hash(self):
+  try:
+   cookies=SimpleCookie(self.headers.get("Cookie",""))
+   token=cookies[SESSION_COOKIE].value
+   if not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):return None
+   return hmac.new(PASSWORD.encode("utf-8"),(USERNAME+":"+token).encode("utf-8"),hashlib.sha256).hexdigest()
+  except (CookieError,KeyError,ValueError):return None
+ def session_authorized(self):
+  digest=self.session_hash()
+  if not digest:return False
+  with connect() as db:return db.execute("SELECT 1 FROM web_sessions WHERE token_hash=? AND expires>?",(digest,int(time.time()))).fetchone() is not None
+ def authorized(self):
+  return self.session_authorized() or self.basic_authorized()
+ def same_origin(self):
+  origin=self.headers.get("Origin","")
+  try:
+   parsed=urlparse(origin)
+   return parsed.scheme in ("http","https") and parsed.netloc==self.headers.get("Host") and not parsed.path and not parsed.params and not parsed.query and not parsed.fragment
+  except ValueError:return False
+ def session_cookie(self,token="",age=0):
+  return SESSION_COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+str(age)
+ def redirect(self,path,cookie=None):
+  self.send_response(303);self.send_header("Location",path);self.send_header("Cache-Control","no-store")
+  if cookie:self.send_header("Set-Cookie",cookie)
+  self.send_header("Content-Length","0");self.end_headers()
+ def login_page(self,status=200,error=""):
+  page=(Path(__file__).parent/"login.html").read_text(encoding="utf-8")
+  if error:
+   page=page.replace('class="feedback" hidden','class="feedback"').replace("{{LOGIN_ERROR}}",error)
+  else:page=page.replace("{{LOGIN_ERROR}}","")
+  self.respond(status,page.encode("utf-8"),"text/html; charset=utf-8")
+ def login(self):
+  if not self.same_origin():return self.login_page(403,"Não foi possível validar a origem. Reabra a página e tente novamente.")
+  try:
+   n=int(self.headers.get("Content-Length","0"))
+   if not 1<=n<=8192 or self.headers.get_content_type()!="application/x-www-form-urlencoded":raise ValueError()
+   values=parse_qs(self.rfile.read(n).decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=2)
+   u,p=values["username"][0],values["password"][0]
+   if len(values["username"])!=1 or len(values["password"])!=1:raise ValueError()
+  except (ValueError,UnicodeError,KeyError):return self.login_page(400,"Preencha o usuário e a senha.")
+  now=time.monotonic()
+  with login_lock:
+   login_attempts[:]=[t for t in login_attempts if now-t<LOGIN_WINDOW]
+   if len(login_attempts)>=LOGIN_LIMIT:return self.login_page(429,"Muitas tentativas. Aguarde um minuto e tente novamente.")
+   valid=self.credentials_match(u,p)
+   if not valid:login_attempts.append(now)
+   else:login_attempts.clear()
+  if not valid:return self.login_page(401,"Usuário ou senha incorretos. Tente novamente.")
+  token=secrets.token_urlsafe(32)
+  digest=hmac.new(PASSWORD.encode("utf-8"),(USERNAME+":"+token).encode("utf-8"),hashlib.sha256).hexdigest()
+  old=self.session_hash()
+  with connect() as db:
+   db.execute("DELETE FROM web_sessions WHERE expires<=?",(int(time.time()),))
+   if old:db.execute("DELETE FROM web_sessions WHERE token_hash=?",(old,))
+   db.execute("INSERT INTO web_sessions(token_hash,expires) VALUES(?,?)",(digest,int(time.time())+SESSION_TTL))
+  self.redirect("/",self.session_cookie(token,SESSION_TTL))
+ def logout(self):
+  if not self.same_origin():return self.js(403,{"error":"Origem rejeitada"})
+  digest=self.session_hash()
+  if digest:
+   with connect() as db:db.execute("DELETE FROM web_sessions WHERE token_hash=?",(digest,))
+  self.redirect("/login",self.session_cookie())
  def respond(self,code,content,ctype):
   self.send_response(code);self.send_header("Content-Type",ctype);self.send_header("Cache-Control","no-store")
-  self.send_header("X-Frame-Options","DENY");self.send_header("X-Content-Type-Options","nosniff")
+  self.send_header("X-Frame-Options","DENY");self.send_header("X-Content-Type-Options","nosniff");self.send_header("Referrer-Policy","same-origin")
   self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
   self.send_header("Content-Length",str(len(content)));self.end_headers();self.wfile.write(content)
  def js(self,code,value):self.respond(code,json.dumps(value,ensure_ascii=False).encode(),"application/json; charset=utf-8")
  def guard(self):
   if self.authorized():return True
-  self.send_response(401);self.send_header("WWW-Authenticate",'Basic realm="NEXO"');self.send_header("Cache-Control","no-store");self.end_headers();return False
+  self.js(401,{"error":"Autenticação necessária"});return False
  def do_GET(self):
   path=urlparse(self.path).path
   if path=="/healthz":return self.js(200,{"status":"ok"})
+  if path=="/login":
+   return self.redirect("/") if self.session_authorized() else self.login_page()
+  if path=="/login.js":return self.respond(200,(Path(__file__).parent/"login.js").read_bytes(),"text/javascript; charset=utf-8")
+  if path=="/":
+   if not self.session_authorized():return self.redirect("/login")
+   return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
   if not self.guard():return
-  if path=="/":return self.respond(200,(Path(__file__).parent/"index.html").read_bytes(),"text/html; charset=utf-8")
   if path=="/library.js":return self.respond(200,(Path(__file__).parent/"library.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/app.js":return self.respond(200,(Path(__file__).parent/"app.js").read_bytes(),"text/javascript; charset=utf-8")
   if path=="/api/sync-status":return self.js(200,{"status":"ok","protocol":1})
@@ -174,11 +251,13 @@ class Web(BaseHTTPRequestHandler):
    return self.js(200,dict(item)) if item else self.js(404,{"error":"Resumo inexistente"})
   self.js(404,{"error":"Não encontrado"})
  def do_POST(self):
-  if not self.guard():return
   path=urlparse(self.path).path
+  if path=="/login":return self.login()
+  if path=="/logout":return self.logout()
+  if not self.guard():return
   if path not in ("/api/jobs","/api/materials","/api/progress","/api/import","/api/summarize-batch","/api/material-meta","/api/sync-lesson"):return self.js(404,{"error":"Não encontrado"})
   origin=self.headers.get("Origin","")
-  if origin and urlparse(origin).netloc!=self.headers.get("Host"):return self.js(403,{"error":"Origem rejeitada"})
+  if (origin and not self.same_origin()) or (not origin and not self.basic_authorized()):return self.js(403,{"error":"Origem rejeitada"})
   try:
    n=int(self.headers.get("Content-Length","0"))
    limit=4000000 if path=="/api/sync-lesson" else 1100000 if path=="/api/import" else 150000 if path=="/api/materials" else 4096

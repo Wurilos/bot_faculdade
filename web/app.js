@@ -1,3 +1,9 @@
+const nexoFetch=window.fetch.bind(window);
+window.fetch=async (...args)=>{
+ const response=await nexoFetch(...args);
+ if(response.status===401 && new URL(response.url,location.href).origin===location.origin)location.replace('/login');
+ return response;
+};
 
 const $=id=>document.getElementById(id);let state;let syllabus={};let progress=[];
 function table(head,rows){const t=document.createElement('table'),r=t.insertRow();head.forEach(h=>{let x=document.createElement('th');x.textContent=h;r.append(x)});rows.forEach(row=>{let tr=t.insertRow();row.forEach(v=>{let td=tr.insertCell();td.textContent=String(v??'')})});return t}
