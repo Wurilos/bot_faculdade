@@ -67,4 +67,27 @@ class MotorTests(unittest.TestCase):
             self.assertEqual(page.locator("#login").input_value(),"999")
             browser.close()
 
+    def test_inline_field_is_focused_bound_and_does_not_expose_values(self):
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,args=["--no-sandbox"])
+            context=browser.new_context(viewport={"width":1280,"height":800})
+            url="https://app.estudesemfronteiras.com/log_in/index.php"
+            context.route("**/*",lambda r:r.fulfill(content_type="text/html",body='<input id="login" style="position:absolute;left:20px;top:20px;width:260px;height:40px"><input id="password" type="password" style="position:absolute;left:20px;top:80px;width:260px;height:40px">'))
+            page=context.new_page();page.goto(url)
+            portal=Portal(pw);portal.worker.browser=context;portal.page=page
+            result=portal.control({"action":"click","x":50,"y":40})
+            field=result["field"]
+            self.assertEqual(field["type"],"text")
+            self.assertNotIn("value",field)
+            portal.control({"action":"fill_field","token":field["token"],"text":"example@example.invalid"})
+            self.assertEqual(page.locator("#login").input_value(),"example@example.invalid")
+            password=portal.control({"action":"click","x":50,"y":100})["field"]
+            self.assertEqual(password["type"],"password")
+            with self.assertRaises(ValueError):
+                portal.control({"action":"fill_field","token":field["token"],"text":"wrong"})
+            portal.control({"action":"fill_field","token":password["token"],"text":"test-only"})
+            self.assertEqual(page.locator("#password").input_value(),"test-only")
+            browser.close()
+
 if __name__=="__main__":unittest.main()
+
