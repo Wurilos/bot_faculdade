@@ -3,12 +3,12 @@ import unittest
 import tempfile
 from pathlib import Path
 from queue import Queue
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 os.environ.setdefault("NEXO_MOTOR_TOKEN","test-token-"+"a"*48)
 os.environ.setdefault("NEXO_MOTOR_DATA",tempfile.mkdtemp(prefix="motor-test-"))
-from motor import Portal, choose_lesson
+from motor import Portal, choose_lesson, portal_route
 from engine import SECTION_NAMES
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 COURSES="https://app.estudesemfronteiras.com/log_in/my_courses.php"
 GRADE="https://app.estudesemfronteiras.com/log_in/start_lessons_pos.php?curso=Engenharia+de+Software"
@@ -23,6 +23,47 @@ class MotorTests(unittest.TestCase):
         self.assertIsNone(choose_lesson([entry], "Outro curso",TARGET["lesson_title"]))
         self.assertIsNone(choose_lesson([entry,dict(entry,url=LAUNCH.replace("123","124"))],TARGET["course"],TARGET["lesson_title"]))
         self.assertIsNone(choose_lesson([dict(entry,url=GRADE)],TARGET["course"],TARGET["lesson_title"]))
+    def test_initial_popup_navigation_guard(self):
+        for url, permitted in [(LAUNCH, True), (READER, True),
+                               ("https://example.invalid/", False),
+                               ("https://app.estudesemfronteiras.com/log_in/avaliacao.php", False),
+                               ("http://app.estudesemfronteiras.com/log_in/index.php", False)]:
+            with self.subTest(url=url):
+                route = Mock()
+                route.request.url = url
+                route.request.is_navigation_request.return_value = True
+                type(route.request).frame = PropertyMock(side_effect=PlaywrightError("Frame for this navigation request is not available"))
+                portal_route(route)
+                (route.continue_ if permitted else route.abort).assert_called_once_with()
+                (route.abort if permitted else route.continue_).assert_not_called()
+
+    def test_delayed_popup_and_launcher(self):
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,args=["--no-sandbox"])
+            context=browser.new_context(viewport={"width":1280,"height":800})
+            def route(r):
+                pages = {
+                    GRADE: f"""<button style="position:absolute;left:20px;top:20px;width:240px;height:40px" onclick="setTimeout(()=>window.open('{LAUNCH}','_blank'),900)">#4 - Análise de Requisitos</button>""",
+                    LAUNCH: f'<a href="{READER}" target="_blank">Clique aqui para abrir o conteúdo</a>',
+                    READER: '<h1>Análise de Requisitos</h1><button>Apresentação</button><button>Desafio</button>',
+                }
+                adapter = Mock()
+                adapter.request = r.request
+                adapter.abort = r.abort
+                adapter.continue_.side_effect = lambda: r.fulfill(content_type="text/html; charset=utf-8",body=pages[r.request.url]) if r.request.url in pages else r.abort()
+                portal_route(adapter)
+            context.route("**/*",route)
+            page=context.new_page();page.goto(GRADE)
+            portal=Portal(pw);portal.worker.browser=context;portal.page=page
+            portal.control({"action":"click","x":60,"y":40})
+            page.wait_for_timeout(1800)
+            launcher=portal.active()
+            self.assertEqual(launcher.url,LAUNCH)
+            reader=portal.worker.launch_lesson(launcher)
+            self.assertIsNotNone(reader)
+            self.assertEqual(reader.url,READER)
+            browser.close()
+
     def test_simulated_grade_and_reader(self):
         with sync_playwright() as pw:
             browser=pw.chromium.launch(headless=True,args=["--no-sandbox"])
@@ -37,7 +78,7 @@ class MotorTests(unittest.TestCase):
                 if u==GRADE:
                     return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<section><h2>ENGENHARIA DE REQUISITOS I</h2><button onclick="document.getElementById('lesson').hidden=false">Aulas</button><button>Avaliação</button><div id="lesson" hidden><a href="{LAUNCH}">#4 - Análise de Requisitos</a></div></section>""")
                 if u==LAUNCH:
-                    return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<a href="{READER}">Clique aqui para abrir o conteúdo</a>""")
+                    return r.fulfill(content_type="text/html; charset=utf-8",body=f"""<a href="{READER}" target="_blank">Clique aqui para abrir o conteúdo</a>""")
                 if u==READER:return r.fulfill(content_type="text/html; charset=utf-8",body=reader)
                 return r.abort()
             context.route("**/*",route)
