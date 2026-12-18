@@ -14,7 +14,7 @@ from concurrent.futures import Future, TimeoutError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 from engine import Worker, HOME, SAGAH_HOST, allowed, clean_url, forbidden_path, portal_stage
 from sync_client import payload_for
 
@@ -58,6 +58,21 @@ def choose_lesson(entries, course, title):
             result.add(url)
     return next(iter(result)) if len(result) == 1 else None
 
+def portal_route(route):
+    """Fail closed for initial popup navigations, whose frame may not exist yet."""
+    req = route.request
+    if req.is_navigation_request():
+        try:
+            top_level = req.frame.parent_frame is None
+        except PlaywrightError:
+            # Chromium reports a popup's first navigation before creating its frame.
+            # Apply the top-level restrictions instead of leaving the route suspended.
+            top_level = True
+        if top_level and (urlsplit(req.url).scheme != "https" or not allowed(req.url) or forbidden_path(req.url)):
+            return route.abort()
+    return route.continue_()
+
+
 class Events:
     def put(self, event):
         if event.get("kind") == "progress":
@@ -72,6 +87,7 @@ class Portal:
         self.page = None
         self.edit_field = None
         self.edit_token = None
+        self.popup_watch = None
 
     def pages(self):
         ctx = self.worker.browser
@@ -79,6 +95,15 @@ class Portal:
 
     def active(self):
         pages = self.pages()
+        if self.popup_watch is not None:
+            before, deadline = self.popup_watch
+            if time.monotonic() >= deadline:
+                self.popup_watch = None
+            else:
+                new = [p for p in pages if p not in before]
+                if new:
+                    self.page = new[-1]
+                    self.popup_watch = None
         if self.page not in pages:
             self.page = pages[-1] if pages else None
         return self.page
@@ -90,13 +115,8 @@ class Portal:
                 accept_downloads=False, service_workers="block")
             self.worker.browser.set_default_timeout(8000)
             # Only top-level navigation within the academic portal is allowed. No URL input is exposed.
-            def route(r):
-                req = r.request
-                if req.is_navigation_request() and req.frame.parent_frame is None:
-                    if urlsplit(req.url).scheme != 'https' or not allowed(req.url) or forbidden_path(req.url):
-                        return r.abort()
-                return r.continue_()
-            self.worker.browser.route("**/*", route)
+            self.worker.browser.route("**/*", portal_route)
+        self.popup_watch = None
         pages = self.pages()
         if not pages:
             self.page = self.worker.browser.pages[0] if self.worker.browser.pages else self.worker.browser.new_page()
@@ -158,7 +178,12 @@ class Portal:
         p = self.active()
         if p is None:
             raise ValueError("Abra o portal primeiro.")
-        before = set(self.pages())
+        before = set(self.worker.browser.pages)
+        if op in ("next_tab", "back", "home"):
+            self.popup_watch = None
+        if op == "click" or (op == "key" and data.get("key") == "Enter"):
+            # Some links open a new tab only after an asynchronous portal request.
+            self.popup_watch = (before, time.monotonic() + 10)
         p.bring_to_front()
         if op != "fill_field":
             self.edit_token = None
@@ -209,6 +234,7 @@ class Portal:
         new = [x for x in self.pages() if x not in before]
         if new:
             self.page = new[-1]
+            self.popup_watch = None
         self.refresh()
         result=snapshot()
         if op=="click" or (op=="key" and data.get("key") in ("Tab","Shift+Tab")):
@@ -295,6 +321,7 @@ class Portal:
         except Exception:return []
 
     def collect(self, target):
+        self.popup_watch = None
         course, subject, title = (target.get(k, "") for k in ("course", "subject", "lesson_title"))
         if not all(isinstance(x, str) and 1 <= len(x) <= 180 for x in (course, subject, title)):
             return {"status": "waiting", "message": "Selecione uma aula válida no catálogo."}
