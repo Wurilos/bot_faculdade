@@ -1,5 +1,6 @@
 """Private server-side study browser. Authentication and portal navigation are human-assisted."""
 import hashlib
+import secrets
 import hmac
 import json
 import os
@@ -69,6 +70,8 @@ class Portal:
         self.worker = Worker(queue.Queue(), Events(), ROOT)
         self.worker.pw = pw
         self.page = None
+        self.edit_field = None
+        self.edit_token = None
 
     def pages(self):
         ctx = self.worker.browser
@@ -123,16 +126,54 @@ class Portal:
         self.refresh()
         return data
 
+    def focused_field(self, page):
+        """Return only geometry/type, never remote credentials or field values."""
+        self.edit_field = None
+        self.edit_token = None
+        try:
+            handle = page.locator(":focus").element_handle(timeout=300)
+            if handle is None:
+                return None
+            info = handle.evaluate("""e => {
+              const allowed = ['text','email','password','tel','number','search','url'];
+              if(e.tagName !== 'INPUT' || !allowed.includes(e.type) || e.disabled || e.readOnly) return null;
+              const r=e.getBoundingClientRect();
+              if(r.width<1 || r.height<1 || r.x<0 || r.y<0 || r.right>innerWidth || r.bottom>innerHeight) return null;
+              return {x:r.x,y:r.y,width:r.width,height:r.height,type:e.type,filled:!!e.value};
+            }""")
+            if not info:
+                handle.dispose()
+                return None
+            self.edit_field = handle
+            self.edit_token = secrets.token_urlsafe(18)
+            return dict(info, token=self.edit_token)
+        except Exception:
+            return None
+
     def control(self, data):
         op = data.get("action")
         if op == "open":
+            self.edit_field = self.edit_token = None
             return self.open()
         p = self.active()
         if p is None:
             raise ValueError("Abra o portal primeiro.")
         before = set(self.pages())
         p.bring_to_front()
-        if op == "click":
+        if op != "fill_field":
+            self.edit_token = None
+            if self.edit_field is not None:
+                try:self.edit_field.dispose()
+                except Exception:pass
+                self.edit_field = None
+        if op == "fill_field":
+            value = data.get("text")
+            if not isinstance(value,str) or len(value)>1024 or not self.edit_token or data.get("token") != self.edit_token:
+                raise ValueError("Campo expirado. Clique nele novamente.")
+            if self.edit_field is None or not self.edit_field.evaluate("e => e.isConnected && e === document.activeElement && !e.disabled && !e.readOnly"):
+                raise ValueError("O campo selecionado mudou.")
+            self.edit_field.fill(value,timeout=3000)
+        elif op == "click":
             x, y = data.get("x"), data.get("y")
             if type(x) not in (int, float) or type(y) not in (int, float) or not 0 <= x < WIDTH or not 0 <= y < HEIGHT:
                 raise ValueError("Posição inválida.")
@@ -163,12 +204,17 @@ class Portal:
         else:
             raise ValueError("Comando inválido.")
         # Let human-triggered popups and navigation settle without submitting anything automatically.
-        p.wait_for_timeout(350) if not p.is_closed() else None
+        if not p.is_closed() and op not in ("text","fill_field"):
+            p.wait_for_timeout(120 if op=="click" else 350)
         new = [x for x in self.pages() if x not in before]
         if new:
             self.page = new[-1]
         self.refresh()
-        return snapshot()
+        result=snapshot()
+        if op=="click" or (op=="key" and data.get("key") in ("Tab","Shift+Tab")):
+            current=self.active()
+            result["field"]=self.focused_field(current) if current else None
+        return result
 
     def unique_control(self, root, label):
         pattern=re.compile(r"^\s*"+re.escape(label)+r"\s*$",re.I)
@@ -396,3 +442,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0",PORT),Handler).serve_forever()
+

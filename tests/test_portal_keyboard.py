@@ -17,6 +17,7 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 # 1x1 GIF is enough to create a real clickable rendered frame.
 FRAME=base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 ACTIONS=[]
+INLINE=False
 MOTOR_STATE={"online":True,"opened":True,"busy":False,"stage":"login","message":"Login simulado","progress":0}
 
 class MotorFixture(BaseHTTPRequestHandler):
@@ -30,6 +31,8 @@ class MotorFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         obj=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         ACTIONS.append(obj)
+        if INLINE and obj.get("action")=="click":
+            return self.respond(dict(MOTOR_STATE,field={"x":120,"y":80,"width":290,"height":40,"type":"password","filled":False,"token":"fixture-token"}))
         self.respond(MOTOR_STATE)
 
 class DirectKeyboardTests(unittest.TestCase):
@@ -80,4 +83,52 @@ class DirectKeyboardTests(unittest.TestCase):
             finally:
                 proc.terminate();proc.wait(timeout=5);fake.shutdown();fake.server_close()
 
+    def test_native_input_at_selected_field(self):
+        global INLINE
+        INLINE=True
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=ThreadingHTTPServer(("127.0.0.1",0),MotorFixture)
+            threading.Thread(target=fake.serve_forever,daemon=True).start()
+            reserve=ThreadingHTTPServer(("127.0.0.1",0),MotorFixture)
+            port=reserve.server_port;reserve.server_close()
+            base=f"http://127.0.0.1:{port}"
+            password="test_long_pass_1234567890"
+            env=dict(os.environ,NEXO_DATA_DIR=tmp,NEXO_WEB_USER="admin",NEXO_WEB_PASSWORD=password,NEXO_WEB_BIND="127.0.0.1",NEXO_WEB_PORT=str(port),NEXO_MOTOR_URL=f"http://127.0.0.1:{fake.server_port}",NEXO_MOTOR_TOKEN="mock_token_"+"x"*48)
+            proc=subprocess.Popen([sys.executable,str(ROOT/"web/server.py")],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            ACTIONS.clear()
+            try:
+                for _ in range(80):
+                    try:
+                        with urlopen(base+"/healthz",timeout=1):break
+                    except Exception:time.sleep(.1)
+                else:self.fail("Servidor indisponível")
+                with sync_playwright() as p:
+                    browser=p.chromium.launch(headless=True,args=["--no-sandbox"])
+                    page=browser.new_page(viewport={"width":1896,"height":915})
+                    page.goto(base)
+                    page.get_by_label("Usuário").fill("admin")
+                    page.get_by_label("Senha",exact=True).fill(password)
+                    page.get_by_role("button",name="Entrar no NEXO").click()
+                    page.locator('[data-page="portal"]').click()
+                    frame=page.locator("#portal-frame[src^='blob:']")
+                    frame.wait_for(timeout=10000)
+                    frame.click(position={"x":120,"y":80})
+                    field=page.locator(".portal-inline-editor")
+                    field.wait_for(timeout=5000)
+                    self.assertEqual(field.get_attribute("type"),"password")
+                    page.keyboard.type("test-only")
+                    self.assertEqual(field.input_value(),"test-only")
+                    page.keyboard.press("Tab")
+                    for _ in range(100):
+                        if any(a.get("key")=="Tab" for a in ACTIONS):break
+                        time.sleep(.05)
+                    self.assertIn({"action":"fill_field","token":"fixture-token","text":"test-only"},ACTIONS)
+                    self.assertLess(ACTIONS.index({"action":"fill_field","token":"fixture-token","text":"test-only"}),ACTIONS.index({"action":"key","key":"Tab"}))
+                    self.assertEqual(field.count(),0)
+                    browser.close()
+            finally:
+                INLINE=False
+                proc.terminate();proc.wait(timeout=5);fake.shutdown();fake.server_close()
+
 if __name__=="__main__":unittest.main()
+
